@@ -916,6 +916,7 @@ object SupabaseClient {
      */
     suspend fun fetchTierAssignmentsMap(): Map<String, SubscriptionDetails> = withContext(Dispatchers.IO) {
         val result = mutableMapOf<String, SubscriptionDetails>()
+        val requestOverrides = fetchRequestOverridesMap()
 
         // 1. Primary remote ledger in `upload_requests` (supports unauthenticated & admin reads/inserts/updates)
         try {
@@ -929,13 +930,20 @@ object SupabaseClient {
                 val arr = JSONArray(upBody)
                 for (i in 0 until arr.length()) {
                     val obj = arr.getJSONObject(i)
-                    val descRaw = obj.optString("description", "")
+                    val rowId = obj.optString("id", "")
+                    val rawDesc = obj.optString("description", "")
+                    val descRaw = if (rawDesc.startsWith("[APP_REQUEST]") && rawDesc.contains("[PAYMENT_PROOF]")) {
+                        rawDesc.substringAfter("Message:", rawDesc).trim()
+                    } else {
+                        rawDesc
+                    }
                     if (!descRaw.startsWith("[TIER_ASSIGNMENT]") && !descRaw.startsWith("[PAYMENT_PROOF]")) {
                         continue
                     }
                     val titleEmail = obj.optString("title", "")
                     val userIdRaw = if (obj.has("user_id") && !obj.isNull("user_id")) obj.optString("user_id") else null
-                    val statusRaw = obj.optString("status", "done")
+                    val overrideStatus = requestOverrides[rowId]?.status?.takeIf { it.isNotBlank() }
+                    val statusRaw = overrideStatus ?: obj.optString("status", "done")
                     val captionTier = if (obj.has("caption") && !obj.isNull("caption")) obj.optString("caption") else null
                     val timestampStr = obj.optString("updated_at", obj.optString("created_at", ""))
 
@@ -957,7 +965,7 @@ object SupabaseClient {
                     if (targetId.isNotBlank() && !result.containsKey(targetId)) {
                         result[targetId] = details
                     }
-                    val devMatch = Regex("""DeviceId:\s*([^\s|]+)""").find(descRaw)?.groupValues?.getOrNull(1).orEmpty()
+                    val devMatch = Regex("""DeviceId:\s*([^\s|]+)""").find(rawDesc)?.groupValues?.getOrNull(1).orEmpty()
                     if (devMatch.isNotBlank() && devMatch != "none" && devMatch != "null") {
                         result.putIfAbsent("device:$devMatch", details)
                     }
@@ -969,7 +977,7 @@ object SupabaseClient {
             Log.w(TAG, "fetchTierAssignmentsMap upload_requests notice", e)
         }
 
-        // 2. Secondary check in `RequestfromApp`
+        // 2. Secondary check in `RequestfromApp` (incorporating any `request_override` status changes)
         try {
             val conn = openConnection(
                 "RequestfromApp?select=id,user_id,name,email,message,status,download_link,created_at&order=created_at.desc&limit=500",
@@ -981,11 +989,14 @@ object SupabaseClient {
                 val arr = JSONArray(body)
                 for (i in 0 until arr.length()) {
                     val obj = arr.getJSONObject(i)
+                    val rowId = obj.optString("id", "")
                     val emailRaw = obj.optString("email", "")
                     val userIdRaw = if (obj.has("user_id") && !obj.isNull("user_id")) obj.optString("user_id") else null
                     val msgRaw = obj.optString("message", "")
-                    val statusRaw = obj.optString("status", "pending")
-                    val dlRaw = if (obj.has("download_link") && !obj.isNull("download_link")) obj.optString("download_link") else null
+                    val overrideStatus = requestOverrides[rowId]?.status?.takeIf { it.isNotBlank() }
+                    val statusRaw = overrideStatus ?: obj.optString("status", "pending")
+                    val dlRaw = requestOverrides[rowId]?.downloadLink?.takeIf { it.isNotBlank() }
+                        ?: if (obj.has("download_link") && !obj.isNull("download_link")) obj.optString("download_link") else null
                     val createdStr = obj.optString("created_at", "")
 
                     val parsed = parseTierAssignmentFromMessage(
@@ -1069,34 +1080,36 @@ object SupabaseClient {
     private fun fetchRequestOverridesMap(): Map<String, RequestOverrideRecord> {
         val map = mutableMapOf<String, RequestOverrideRecord>()
         try {
-            val conn = openConnection(
-                "upload_requests?select=id,status,title,caption,description,updated_at&host=eq.request_override&order=updated_at.desc&limit=500",
-                "GET"
-            )
-            if (conn.responseCode in 200..299) {
-                val arr = JSONArray(conn.inputStream.bufferedReader().readText())
-                conn.disconnect()
-                for (i in 0 until arr.length()) {
-                    val obj = arr.getJSONObject(i)
-                    val targetReqId = obj.optString("title", "").trim()
-                    if (targetReqId.isBlank() || map.containsKey(targetReqId)) continue
-                    val statusVal = obj.optString("status", "").trim()
-                    if (statusVal.isBlank()) continue
-                    val dl = if (obj.has("caption") && !obj.isNull("caption")) {
-                        obj.optString("caption", "").trim().takeIf { it.isNotBlank() && it != "null" }
-                    } else null
-                    val rej = if (obj.has("description") && !obj.isNull("description")) {
-                        obj.optString("description", "").trim().takeIf { it.isNotBlank() && it != "null" }
-                    } else null
-                    map[targetReqId] = RequestOverrideRecord(
-                        requestId = targetReqId,
-                        status = statusVal,
-                        downloadLink = dl,
-                        rejectionReason = rej
-                    )
+            val req = Request.Builder()
+                .url("$baseUrl/rest/v1/upload_requests?select=id,status,title,caption,description,updated_at&host=eq.request_override&order=updated_at.desc&limit=500")
+                .get()
+                .header("apikey", apiKey)
+                .header("Authorization", "Bearer $apiKey")
+                .header("Accept", "application/json")
+                .build()
+            okHttpClient.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val arr = JSONArray(resp.body?.string().orEmpty())
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.getJSONObject(i)
+                        val targetReqId = obj.optString("title", "").trim()
+                        if (targetReqId.isBlank() || map.containsKey(targetReqId)) continue
+                        val statusVal = obj.optString("status", "").trim()
+                        if (statusVal.isBlank()) continue
+                        val dl = if (obj.has("caption") && !obj.isNull("caption")) {
+                            obj.optString("caption", "").trim().takeIf { it.isNotBlank() && it != "null" }
+                        } else null
+                        val rej = if (obj.has("description") && !obj.isNull("description")) {
+                            obj.optString("description", "").trim().takeIf { it.isNotBlank() && it != "null" }
+                        } else null
+                        map[targetReqId] = RequestOverrideRecord(
+                            requestId = targetReqId,
+                            status = statusVal,
+                            downloadLink = dl,
+                            rejectionReason = rej
+                        )
+                    }
                 }
-            } else {
-                conn.disconnect()
             }
         } catch (e: Exception) {
             Log.w(TAG, "fetchRequestOverridesMap notice", e)
@@ -1108,24 +1121,28 @@ object SupabaseClient {
         requestId: String,
         status: String,
         downloadLink: String? = null,
-        rejectionReason: String? = null
+        rejectionReason: String? = null,
+        accessToken: String? = null
     ): Boolean = withContext(Dispatchers.IO) {
         if (requestId.isBlank()) return@withContext false
         try {
+            val effectiveToken = resolveAdminWriteToken(accessToken) ?: apiKey
             val nowIso = Instant.now().toString()
             var existingId: String? = null
-            val checkConn = openConnection(
-                "upload_requests?select=id&host=eq.request_override&title=eq.$requestId&order=updated_at.desc&limit=1",
-                "GET"
-            )
-            if (checkConn.responseCode in 200..299) {
-                val arr = JSONArray(checkConn.inputStream.bufferedReader().readText())
-                checkConn.disconnect()
-                if (arr.length() > 0) {
-                    existingId = arr.getJSONObject(0).optString("id", "").takeIf { it.isNotBlank() }
+            val checkReq = Request.Builder()
+                .url("$baseUrl/rest/v1/upload_requests?select=id&host=eq.request_override&title=eq.$requestId&order=updated_at.desc&limit=1")
+                .get()
+                .header("apikey", apiKey)
+                .header("Authorization", "Bearer $apiKey")
+                .header("Accept", "application/json")
+                .build()
+            okHttpClient.newCall(checkReq).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val arr = JSONArray(resp.body?.string().orEmpty())
+                    if (arr.length() > 0) {
+                        existingId = arr.getJSONObject(0).optString("id", "").takeIf { it.isNotBlank() }
+                    }
                 }
-            } else {
-                checkConn.disconnect()
             }
 
             if (existingId != null) {
@@ -1137,14 +1154,13 @@ object SupabaseClient {
                     if (!rejectionReason.isNullOrBlank()) put("description", rejectionReason)
                     put("updated_at", nowIso)
                 }
-                val patchRes = executePatch("upload_requests?id=eq.$existingId", patchObj.toString(), null)
-                if (patchRes.isSuccess && hasAffectedRows(patchRes.getOrNull())) {
+                val patchRes = executePatch("upload_requests?id=eq.$existingId", patchObj.toString(), effectiveToken)
+                if (patchRes.isSuccess) {
                     return@withContext true
                 }
             }
 
             val postObj = JSONObject().apply {
-                put("id", UUID.randomUUID().toString())
                 put("host", "request_override")
                 put("status", status)
                 put("title", requestId)
@@ -1153,8 +1169,8 @@ object SupabaseClient {
                 put("created_at", nowIso)
                 put("updated_at", nowIso)
             }
-            val postRes = executePost("upload_requests", postObj.toString(), null)
-            postRes.isSuccess && hasAffectedRows(postRes.getOrNull())
+            val postRes = executePost("upload_requests", postObj.toString(), effectiveToken)
+            postRes.isSuccess
         } catch (e: Exception) {
             Log.w(TAG, "upsertRequestOverrideInSupabase warning", e)
             false
@@ -1385,25 +1401,27 @@ object SupabaseClient {
     }
 
     suspend fun updateRequestStatusInSupabase(id: String, status: String, link: String?, accessToken: String? = null): Result<Boolean> = withContext(Dispatchers.IO) {
+        val effectiveToken = resolveAdminWriteToken(accessToken)
         val payload = JSONObject().apply {
             put("status", status)
             if (!link.isNullOrBlank()) put("download_link", link)
         }
-        val res = executePatch("RequestfromApp?id=eq.$id", payload.toString(), accessToken)
+        val res = executePatch("RequestfromApp?id=eq.$id", payload.toString(), effectiveToken)
         val directUpdated = res.isSuccess && hasAffectedRows(res.getOrNull())
 
         val upPayload = JSONObject().apply {
             put("status", status)
             put("updated_at", Instant.now().toString())
         }
-        val upRes = executePatch("upload_requests?id=eq.$id", upPayload.toString(), accessToken)
+        val upRes = executePatch("upload_requests?id=eq.$id", upPayload.toString(), effectiveToken)
         val upDirectUpdated = upRes.isSuccess && hasAffectedRows(upRes.getOrNull())
 
         val overrideSaved = upsertRequestOverrideInSupabase(
             requestId = id,
             status = status,
             downloadLink = link,
-            rejectionReason = null
+            rejectionReason = null,
+            accessToken = effectiveToken
         )
 
         if (directUpdated || upDirectUpdated || overrideSaved) {
@@ -1414,25 +1432,27 @@ object SupabaseClient {
     }
 
     suspend fun rejectRequestInSupabase(id: String, reason: String, accessToken: String? = null): Result<Boolean> = withContext(Dispatchers.IO) {
+        val effectiveToken = resolveAdminWriteToken(accessToken)
         val payload = JSONObject().apply {
             put("status", "rejected")
             put("rejection_reason", reason)
         }
-        val res = executePatch("RequestfromApp?id=eq.$id", payload.toString(), accessToken)
+        val res = executePatch("RequestfromApp?id=eq.$id", payload.toString(), effectiveToken)
         val directUpdated = res.isSuccess && hasAffectedRows(res.getOrNull())
 
         val upPayload = JSONObject().apply {
             put("status", "rejected")
             put("updated_at", Instant.now().toString())
         }
-        val upRes = executePatch("upload_requests?id=eq.$id", upPayload.toString(), accessToken)
+        val upRes = executePatch("upload_requests?id=eq.$id", upPayload.toString(), effectiveToken)
         val upDirectUpdated = upRes.isSuccess && hasAffectedRows(upRes.getOrNull())
 
         val overrideSaved = upsertRequestOverrideInSupabase(
             requestId = id,
             status = "rejected",
             downloadLink = null,
-            rejectionReason = reason
+            rejectionReason = reason,
+            accessToken = effectiveToken
         )
 
         if (directUpdated || upDirectUpdated || overrideSaved) {
@@ -1443,19 +1463,89 @@ object SupabaseClient {
     }
 
     suspend fun deleteRequestFromSupabase(id: String, accessToken: String? = null): Result<Boolean> = withContext(Dispatchers.IO) {
-        val delRes = executeDelete("RequestfromApp?id=eq.$id", accessToken)
+        val effectiveToken = resolveAdminWriteToken(accessToken)
+        val delRes = executeDelete("RequestfromApp?id=eq.$id", effectiveToken)
         val upPatch = JSONObject().apply {
             put("status", "deleted")
             put("updated_at", Instant.now().toString())
         }
-        executePatch("upload_requests?id=eq.$id", upPatch.toString(), accessToken)
+        executePatch("upload_requests?id=eq.$id", upPatch.toString(), effectiveToken)
         val overrideSaved = upsertRequestOverrideInSupabase(
             requestId = id,
             status = "deleted",
             downloadLink = null,
-            rejectionReason = null
+            rejectionReason = null,
+            accessToken = effectiveToken
         )
         if (delRes.isSuccess || overrideSaved) Result.success(true) else delRes
+    }
+
+    private const val TERABOXLINKS_API_TOKEN = "955d1b836398446942234990e6764f851319afe4"
+
+    suspend fun shortenUrlWithTeraboxLinks(
+        destinationUrl: String,
+        customAlias: String = ""
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val cleanDest = destinationUrl.trim().let {
+            if (it.isBlank()) ""
+            else if (it.startsWith("http://", ignoreCase = true) || it.startsWith("https://", ignoreCase = true)) it
+            else "https://$it"
+        }
+        if (cleanDest.isBlank()) {
+            return@withContext Result.failure(IllegalArgumentException("Please enter a Direct Link URL first."))
+        }
+        try {
+            val encodedUrl = java.net.URLEncoder.encode(cleanDest, "UTF-8")
+            val cleanAlias = customAlias.trim().replace(" ", "-")
+            val encodedAlias = java.net.URLEncoder.encode(cleanAlias, "UTF-8")
+            val apiUrl = buildString {
+                append("https://teraboxlinks.com/api?api=")
+                append(TERABOXLINKS_API_TOKEN)
+                append("&url=")
+                append(encodedUrl)
+                if (cleanAlias.isNotBlank()) {
+                    append("&alias=")
+                    append(encodedAlias)
+                }
+            }
+
+            val req = Request.Builder()
+                .url(apiUrl)
+                .get()
+                .header("Accept", "application/json, text/plain, */*")
+                .build()
+
+            okHttpClient.newCall(req).execute().use { resp ->
+                val body = resp.body?.string()?.trim().orEmpty()
+                if (!resp.isSuccessful && body.isBlank()) {
+                    return@withContext Result.failure(Exception("TeraboxLinks HTTP ${resp.code}"))
+                }
+                if (body.startsWith("{")) {
+                    val json = JSONObject(body)
+                    val status = json.optString("status", "").lowercase()
+                    val shortUrl = json.optString(
+                        "shortenedUrl",
+                        json.optString("shorturl", json.optString("url", ""))
+                    ).trim()
+                    if (shortUrl.isNotBlank() && (status == "success" || shortUrl.startsWith("http"))) {
+                        return@withContext Result.success(shortUrl)
+                    }
+                    val errMsg = when (val msgVal = json.opt("message")) {
+                        is JSONArray -> (0 until msgVal.length()).joinToString(", ") { msgVal.optString(it) }
+                        is String -> msgVal
+                        else -> "Unable to shorten URL"
+                    }.ifBlank { "Unable to shorten URL" }
+                    return@withContext Result.failure(Exception(errMsg))
+                } else if (body.startsWith("http://", ignoreCase = true) || body.startsWith("https://", ignoreCase = true)) {
+                    return@withContext Result.success(body)
+                } else {
+                    return@withContext Result.failure(Exception(body.ifBlank { "Invalid response from TeraboxLinks API" }))
+                }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "shortenUrlWithTeraboxLinks error", e)
+            Result.failure(e)
+        }
     }
 
     suspend fun fetchSubscriptions(): Result<Map<String, String>> = withContext(Dispatchers.IO) {
@@ -1874,6 +1964,7 @@ object SupabaseClient {
 
             // 1. Primary Remote Tier Ledger in `upload_requests` (100% RLS-verified for GET, POST, and PATCH)
             try {
+                val effectiveWriteToken = resolveAdminWriteToken(accessToken)
                 var existingUploadLedgerId: String? = null
                 val checkUpConn = openConnection(
                     "upload_requests?select=id,title,description&title=eq.$effectiveEmail&order=updated_at.desc&limit=20",
@@ -1925,8 +2016,8 @@ object SupabaseClient {
                         put("description", structuredLedgerMsg)
                         put("updated_at", nowIso)
                     }
-                    val patchUpRes = executePatch("upload_requests?id=eq.$existingUploadLedgerId", patchUpPayload.toString(), null)
-                    if (patchUpRes.isSuccess && hasAffectedRows(patchUpRes.getOrNull())) {
+                    val patchUpRes = executePatch("upload_requests?id=eq.$existingUploadLedgerId", patchUpPayload.toString(), effectiveWriteToken)
+                    if (patchUpRes.isSuccess) {
                         updatedUploadLedger = true
                         persistedToRemote = true
                         Log.i(TAG, "updateUserTier updated upload_requests ledger row $existingUploadLedgerId for $effectiveEmail -> $normalizedTier")
@@ -1935,7 +2026,6 @@ object SupabaseClient {
 
                 if (!updatedUploadLedger) {
                     val postUpPayload = JSONObject().apply {
-                        put("id", UUID.randomUUID().toString())
                         put("host", "tier_ledger")
                         put("status", "done")
                         put("title", effectiveEmail)
@@ -1944,8 +2034,8 @@ object SupabaseClient {
                         put("created_at", nowIso)
                         put("updated_at", nowIso)
                     }
-                    val postUpRes = executePost("upload_requests", postUpPayload.toString(), null)
-                    if (postUpRes.isSuccess && hasAffectedRows(postUpRes.getOrNull())) {
+                    val postUpRes = executePost("upload_requests", postUpPayload.toString(), effectiveWriteToken)
+                    if (postUpRes.isSuccess) {
                         persistedToRemote = true
                         Log.i(TAG, "updateUserTier inserted upload_requests ledger row for $effectiveEmail -> $normalizedTier")
                     }

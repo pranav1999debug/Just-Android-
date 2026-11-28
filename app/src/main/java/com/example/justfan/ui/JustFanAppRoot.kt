@@ -97,6 +97,7 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
     val isRefreshing by viewModel.isRefreshing.collectAsState()
     val deviceBiometricInfo by viewModel.deviceBiometricInfo.collectAsState()
     val showBiometricPromptAfterLogin by viewModel.showBiometricPromptAfterLogin.collectAsState()
+    val pendingDeepLinkPostId by viewModel.pendingDeepLinkPostId.collectAsState()
 
     val favoriteIds = remember(favorites) { favorites.map { it.postId }.toSet() }
 
@@ -229,6 +230,22 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
                 "home", "feed" -> navigateRoot(AppScreen.Feed)
             }
             OneSignalManager.consumePendingTargetScreen()
+        }
+    }
+
+    // Navigate directly to PostDetailScreen when a shared link https://onlyforjustfans.netlify.app/post/<postId> is opened
+    LaunchedEffect(pendingDeepLinkPostId, posts, isVersionGateResolved, isStartupGateVisible) {
+        val slug = pendingDeepLinkPostId
+        if (isVersionGateResolved && !isStartupGateVisible && !slug.isNullOrBlank() && posts.isNotEmpty()) {
+            val matchedPost = posts.find {
+                it.id.equals(slug, ignoreCase = true) ||
+                    it.id.startsWith(slug, ignoreCase = true)
+            }
+            if (matchedPost != null) {
+                viewModel.recordPostClick(matchedPost.id)
+                navigateTo(AppScreen.PostDetail(matchedPost))
+                viewModel.consumePendingDeepLinkPostId()
+            }
         }
     }
 
@@ -479,8 +496,8 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
                                     onUpdateUserTier = { idOrEmail, tier, emailHint, onDone ->
                                         viewModel.updateUserTier(idOrEmail, tier, emailHint, onDone)
                                     },
-                                    onUpdateRequestStatus = { id, status, link, reason ->
-                                        viewModel.updateRequestStatus(id, status, link, reason)
+                                    onUpdateRequestStatus = { id, status, link, reason, onDone ->
+                                        viewModel.updateRequestStatus(id, status, link, reason, onDone)
                                     },
                                     onDeleteRequest = { viewModel.deleteRequest(it) },
                                     onCreatePost = { post, onResult ->

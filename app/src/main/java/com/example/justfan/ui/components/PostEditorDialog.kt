@@ -539,13 +539,15 @@ fun PostEditorDialog(
 
                 // Free Download Link
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Free Download Link", fontSize = 12.sp, color = Color.LightGray, fontWeight = FontWeight.SemiBold)
+                    Text("Free Download / Public Link", fontSize = 12.sp, color = Color.LightGray, fontWeight = FontWeight.SemiBold)
                     OutlinedTextField(
                         value = freeDownloadLink,
                         onValueChange = { freeDownloadLink = it },
-                        placeholder = { Text("https://pasteit.top/...") },
+                        placeholder = { Text("https://teraboxlinks.com/... or https://pasteit.top/...") },
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("editor_free_link_input")
                     )
                 }
 
@@ -557,20 +559,167 @@ fun PostEditorDialog(
                         onValueChange = { premiumLink = it },
                         placeholder = { Text("https://...") },
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("editor_premium_link_input")
                     )
                 }
 
-                // Direct Download / No Ads Link
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                // Direct Download / No Ads Link + TeraboxLinks Shortener
+                var customShortAlias by remember { mutableStateOf("") }
+                var shortenedTeraboxUrl by remember { mutableStateOf("") }
+                var isShorteningUrl by remember { mutableStateOf(false) }
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Direct Download / No Ads Link", fontSize = 12.sp, color = Color.LightGray, fontWeight = FontWeight.SemiBold)
                     OutlinedTextField(
                         value = directLink,
                         onValueChange = { directLink = it },
                         placeholder = { Text("https://mega.nz/... or https://1024terabox.com/...") },
                         singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("editor_direct_link_input")
                     )
+
+                    // TeraboxLinks Shorten Link Controls
+                    Surface(
+                        color = Color(0xFF1A2230),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, Color(0xFF2B3A4E)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "TeraboxLinks Shortener (Auto-fills Public Link & keeps Direct Link)",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFF10B981)
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                OutlinedTextField(
+                                    value = customShortAlias,
+                                    onValueChange = { customShortAlias = it },
+                                    placeholder = { Text("Custom Alias (optional)") },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("editor_shorten_alias_input")
+                                )
+                                Button(
+                                    onClick = {
+                                        if (directLink.isBlank()) {
+                                            isStatusError = true
+                                            statusMessage = "Enter a Direct Link first to generate a shortened TeraboxLinks URL."
+                                            return@Button
+                                        }
+                                        scope.launch {
+                                            isShorteningUrl = true
+                                            isStatusError = false
+                                            statusMessage = "Generating TeraboxLinks short URL..."
+                                            val res = com.example.justfan.data.remote.SupabaseClient.shortenUrlWithTeraboxLinks(
+                                                destinationUrl = directLink,
+                                                customAlias = customShortAlias
+                                            )
+                                            isShorteningUrl = false
+                                            res.onSuccess { generatedShortUrl ->
+                                                shortenedTeraboxUrl = generatedShortUrl
+                                                freeDownloadLink = generatedShortUrl
+                                                statusMessage = "Shortened link generated & auto-filled into Public Link! ✓"
+                                                isStatusError = false
+                                            }.onFailure { err ->
+                                                statusMessage = "Shortener error: ${err.message}"
+                                                isStatusError = true
+                                            }
+                                        }
+                                    },
+                                    enabled = !isShorteningUrl && directLink.isNotBlank(),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = Color(0xFF10B981),
+                                        contentColor = Color.Black
+                                    ),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.testTag("editor_shorten_link_btn")
+                                ) {
+                                    if (isShorteningUrl) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(14.dp),
+                                            strokeWidth = 2.dp,
+                                            color = Color.Black
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Shortening...", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Default.Link,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(5.dp))
+                                        Text("Shorten Link", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                                    }
+                                }
+                            }
+
+                            if (shortenedTeraboxUrl.isNotBlank()) {
+                                Surface(
+                                    color = Color(0xFF10B981).copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.45f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("editor_shortened_url_result_box")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "Generated TeraboxLinks Short URL",
+                                                color = Color(0xFF10B981),
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Text(
+                                                text = shortenedTeraboxUrl,
+                                                color = Color.White,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = {
+                                                val clipboard = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                                clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Shortened Link", shortenedTeraboxUrl))
+                                                android.widget.Toast.makeText(context, "Shortened link copied!", android.widget.Toast.LENGTH_SHORT).show()
+                                            },
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.ContentCopy,
+                                                contentDescription = "Copy Shortened Link",
+                                                tint = Color(0xFF10B981),
+                                                modifier = Modifier.size(16.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // Tags (comma separated)

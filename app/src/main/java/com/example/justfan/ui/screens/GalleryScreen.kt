@@ -25,7 +25,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.justfan.data.model.RequestEntity
+import com.example.justfan.ui.components.InAppBrowserDialog
 import com.example.justfan.ui.theme.SuccessGreen
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -33,7 +38,15 @@ fun GalleryScreen(
     deliveredRequests: List<RequestEntity>,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
+    var inAppBrowserTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    inAppBrowserTarget?.let { (url, title) ->
+        InAppBrowserDialog(
+            initialUrl = url,
+            initialTitle = title,
+            onDismiss = { inAppBrowserTarget = null }
+        )
+    }
 
     Scaffold(
         topBar = {
@@ -87,13 +100,8 @@ fun GalleryScreen(
                                 .testTag("gallery_card_${req.id}")
                                 .fillMaxWidth()
                                 .clickable {
-                                    req.downloadLink?.let { link ->
-                                        com.example.justfan.util.DownloadHelper.enqueueDownload(
-                                            context = context,
-                                            url = link,
-                                            title = req.name ?: "Download",
-                                            isPremium = false
-                                        )
+                                    req.downloadLink?.takeIf { it.isNotBlank() }?.let { link ->
+                                        inAppBrowserTarget = link.trim() to (req.name ?: "Delivered Request")
                                     }
                                 }
                         ) {

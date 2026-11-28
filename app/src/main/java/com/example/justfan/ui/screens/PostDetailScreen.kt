@@ -1,14 +1,22 @@
 package com.example.justfan.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
-import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -20,6 +28,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -28,13 +38,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
-import android.widget.Toast
 import com.example.justfan.data.model.CommentEntity
 import com.example.justfan.data.model.PostEntity
+import com.example.justfan.ui.components.InAppBrowserDialog
 import com.example.justfan.ui.components.InlineVideoPreview
 import com.example.justfan.ui.components.PostEditorDialog
 import com.example.justfan.ui.components.VideoPlayerView
@@ -42,12 +50,13 @@ import com.example.justfan.ui.components.isVideoMediaUrl
 import com.example.justfan.ui.theme.DangerRed
 import com.example.justfan.ui.theme.GoldAccent
 import com.example.justfan.ui.theme.ThemeEmerald
+import kotlinx.coroutines.launch
 
 private fun postVideoUrl(post: PostEntity): String? = (
     listOf(post.imageUrl) + post.contentImages + listOfNotNull(post.directLinkUrl, post.linkUrl)
 ).firstOrNull(::isVideoMediaUrl)
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun PostDetailScreen(
     post: PostEntity?,
@@ -86,24 +95,40 @@ fun PostDetailScreen(
         onRefreshComments()
     }
 
-    var selectedImageIndex by remember { mutableIntStateOf(0) }
-    var isLightboxOpen by remember { mutableStateOf(false) }
+    var selectedMediaIndex by remember { mutableIntStateOf(0) }
+    var isMediaViewerOpen by remember { mutableStateOf(false) }
     var isEditDialogOpen by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var newCommentText by remember { mutableStateOf("") }
     var isDescExpanded by remember { mutableStateOf(false) }
+    var inAppBrowserUrl by remember { mutableStateOf<String?>(null) }
+    var inAppBrowserTitle by remember { mutableStateOf("In-App Browser") }
 
-    val images = remember(post) {
+    // Collect all images AND videos in order so posts with e.g. 3 images + 1 video display all 4 items
+    val mediaItems = remember(post) {
         val list = mutableListOf<String>()
-        if (post.imageUrl.isNotBlank()) list.add(post.imageUrl)
-        for (img in post.contentImages) {
-            val trimmed = img.trim()
-            if (trimmed.isNotBlank() && trimmed != post.imageUrl && !list.contains(trimmed)) {
+        if (post.imageUrl.isNotBlank()) list.add(post.imageUrl.trim())
+        for (item in post.contentImages) {
+            val trimmed = item.trim()
+            if (trimmed.isNotBlank() && !list.contains(trimmed)) {
                 list.add(trimmed)
             }
         }
+        if (isVideoMediaUrl(post.directLinkUrl) && !list.contains(post.directLinkUrl!!.trim())) {
+            list.add(post.directLinkUrl.trim())
+        }
+        if (isVideoMediaUrl(post.linkUrl) && !list.contains(post.linkUrl.trim())) {
+            list.add(post.linkUrl.trim())
+        }
         if (list.isEmpty()) listOf(post.imageUrl) else list
     }
+
+    val fallbackPosterUrl = remember(mediaItems, post.imageUrl) {
+        mediaItems.firstOrNull { !isVideoMediaUrl(it) } ?: post.imageUrl
+    }
+
+    val imageCount = remember(mediaItems) { mediaItems.count { !isVideoMediaUrl(it) } }
+    val videoCount = remember(mediaItems) { mediaItems.count { isVideoMediaUrl(it) } }
 
     val similarPosts = remember(post, allPosts) {
         allPosts.filter { other ->
@@ -130,6 +155,11 @@ fun PostDetailScreen(
     val nextPost = remember(post, allPosts) {
         val idx = allPosts.indexOfFirst { it.id == post.id }
         if (idx >= 0 && idx < allPosts.size - 1) allPosts[idx + 1] else null
+    }
+
+    val shareDeepLinkUrl = remember(post.id) {
+        val shortId = post.id.take(8).lowercase()
+        "https://onlyforjustfans.netlify.app/post/$shortId"
     }
 
     Scaffold(
@@ -185,7 +215,7 @@ fun PostDetailScreen(
                                 putExtra(Intent.EXTRA_SUBJECT, post.title)
                                 putExtra(
                                     Intent.EXTRA_TEXT,
-                                    "Check out ${post.title} on JUSTFAN: ${post.linkUrl.ifBlank { post.imageUrl }}"
+                                    "Check out ${post.title} on JUSTFAN: $shareDeepLinkUrl"
                                 )
                             }
                             context.startActivity(Intent.createChooser(shareIntent, "Share Gallery"))
@@ -242,127 +272,100 @@ fun PostDetailScreen(
                     }
                 }
             }
-            // Main Featured Media (Video or Image)
+
+            // Docker / Bento Mosaic Media Grid at the Top of the Content Page
             item {
-                val currentMedia = images.getOrNull(selectedImageIndex) ?: post.imageUrl
-                val resolvedVideoUrl: String? = when {
-                    isVideoMediaUrl(currentMedia) -> currentMedia
-                    isVideoMediaUrl(post.imageUrl) -> post.imageUrl
-                    post.contentImages.any { isVideoMediaUrl(it) } -> post.contentImages.first { isVideoMediaUrl(it) }
-                    isVideoMediaUrl(post.directLinkUrl) -> post.directLinkUrl
-                    isVideoMediaUrl(post.linkUrl) -> post.linkUrl
-                    else -> null
-                }
-
-                if (resolvedVideoUrl != null) {
-                    VideoPlayerView(
-                        videoUrl = resolvedVideoUrl,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(340.dp)
-                    )
-                } else {
-                    Card(
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(340.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .clickable { isLightboxOpen = true }
-                    ) {
-                        Box(modifier = Modifier.fillMaxSize()) {
-                            AsyncImage(
-                                model = currentMedia,
-                                contentDescription = post.title,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-
-                            // Tag indicating video download available
-                            val hasVideoReference = post.title.contains("video", ignoreCase = true) ||
-                                    post.tags.any { it.contains("video", ignoreCase = true) }
-                            if (hasVideoReference) {
-                                Surface(
-                                    color = Color.Black.copy(alpha = 0.75f),
-                                    shape = RoundedCornerShape(8.dp),
-                                    modifier = Modifier
-                                        .align(Alignment.TopStart)
-                                        .padding(12.dp)
-                                ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Videocam,
-                                            contentDescription = null,
-                                            tint = Color.Red,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(
-                                            text = "Video Download Available Below",
-                                            color = Color.White,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                }
-                            }
-
-                            Surface(
-                                color = Color.Black.copy(alpha = 0.6f),
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .padding(12.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.ZoomIn,
-                                        contentDescription = null,
-                                        tint = Color.White,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = "${selectedImageIndex + 1}/${images.size}",
-                                        color = Color.White,
-                                        fontSize = 12.sp
-                                    )
-                                }
-                            }
-                        }
+                DockerMosaicMediaGrid(
+                    mediaItems = mediaItems,
+                    fallbackPosterUrl = fallbackPosterUrl,
+                    postTitle = post.title,
+                    onMediaClick = { clickedIndex ->
+                        selectedMediaIndex = clickedIndex
+                        isMediaViewerOpen = true
                     }
-                }
+                )
             }
 
-            // Thumbnail strip if multiple images
-            if (images.size > 1) {
+            // Interactive Horizontal Thumbnail Strip to open or jump to any image/video in the swipeable viewer
+            if (mediaItems.size > 1) {
                 item {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(images.indices.toList()) { i ->
-                            Box(
-                                modifier = Modifier
-                                    .size(64.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { selectedImageIndex = i }
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Tap any tile above or below to slide through all ${mediaItems.size} items",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.Medium
+                            )
+                            TextButton(
+                                onClick = { isMediaViewerOpen = true },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                             ) {
-                                AsyncImage(
-                                    model = images[i],
+                                Icon(
+                                    imageVector = Icons.Default.Fullscreen,
                                     contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
+                                    modifier = Modifier.size(16.dp)
                                 )
-                                if (selectedImageIndex == i) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
-                                    )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Slide All (${mediaItems.size})", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(mediaItems.indices.toList()) { i ->
+                                val itemUrl = mediaItems[i]
+                                val isVid = isVideoMediaUrl(itemUrl)
+                                Box(
+                                    modifier = Modifier
+                                        .size(68.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            selectedMediaIndex = i
+                                            isMediaViewerOpen = true
+                                        }
+                                        .testTag("detail_media_thumb_$i")
+                                ) {
+                                    if (isVid) {
+                                        InlineVideoPreview(
+                                            videoUrl = itemUrl,
+                                            thumbnailUrl = fallbackPosterUrl,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    } else {
+                                        AsyncImage(
+                                            model = itemUrl,
+                                            contentDescription = null,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize()
+                                        )
+                                    }
+                                    if (isVid) {
+                                        Surface(
+                                            color = Color.Red.copy(alpha = 0.85f),
+                                            shape = RoundedCornerShape(4.dp),
+                                            modifier = Modifier
+                                                .align(Alignment.BottomStart)
+                                                .padding(4.dp)
+                                        ) {
+                                            Text(
+                                                text = "▶ VID",
+                                                color = Color.White,
+                                                fontSize = 8.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    }
+                                    if (selectedMediaIndex == i) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.28f))
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -471,17 +474,22 @@ fun PostDetailScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Default.Download, contentDescription = "Downloads", tint = MaterialTheme.colorScheme.primary)
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("${post.clicksCount} Downloads", fontWeight = FontWeight.SemiBold)
+                            Text("${post.clicksCount} Downloads", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Default.Favorite, contentDescription = null, tint = DangerRed)
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("${post.likesCount} Likes", fontWeight = FontWeight.SemiBold)
+                            Text("${post.likesCount} Likes", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Default.PhotoLibrary, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("${images.size} Photos", fontWeight = FontWeight.SemiBold)
+                            val mediaSummary = when {
+                                imageCount > 0 && videoCount > 0 -> "$imageCount Img • $videoCount Vid"
+                                videoCount > 0 -> "$videoCount Videos"
+                                else -> "$imageCount Photos"
+                            }
+                            Text(mediaSummary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                         }
                     }
                 }
@@ -521,7 +529,7 @@ fun PostDetailScreen(
                 }
             }
 
-            // 3 Download Action Buttons requested by user
+            // 3 Download Action Buttons (Opens inside In-App Browser by default)
             item {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
@@ -532,18 +540,36 @@ fun PostDetailScreen(
                         modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(
-                            text = "Download Links",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Download Links",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Surface(
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Text(
+                                    text = "OPENS IN-APP BROWSER",
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
 
                         // 1st Button: Download (Ads) => link_url from supabase
                         val adsUrl = post.linkUrl.ifBlank { post.imageUrl }
                         DownloadActionButton(
                             title = "Download (Ads)",
-                            subtitle = "Free Access • Ad Supported Link",
+                            subtitle = "Free Access • Opens Inside App Browser",
                             icon = Icons.Default.Download,
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary,
@@ -551,7 +577,12 @@ fun PostDetailScreen(
                             testTag = "detail_download_ads_button",
                             onClick = {
                                 onDownloadClick(post.id, "ads")
-                                openDownloadUrl(context, adsUrl, "Download (Ads)")
+                                if (adsUrl.isNotBlank()) {
+                                    inAppBrowserTitle = "${post.title} — Download (Ads)"
+                                    inAppBrowserUrl = adsUrl
+                                } else {
+                                    Toast.makeText(context, "Download (Ads) link is unavailable", Toast.LENGTH_SHORT).show()
+                                }
                             },
                             onCopy = {
                                 onDownloadClick(post.id, "ads_copy")
@@ -563,7 +594,7 @@ fun PostDetailScreen(
                         val premiumUrl = if (!post.premiumLinkUrl.isNullOrBlank()) post.premiumLinkUrl else post.linkUrl
                         DownloadActionButton(
                             title = "Premium",
-                            subtitle = if (!post.premiumLinkUrl.isNullOrBlank()) "High-Speed Direct • 4K Uncompressed" else "Premium Access Link",
+                            subtitle = if (!post.premiumLinkUrl.isNullOrBlank()) "High-Speed Direct • 4K Uncompressed (In-App)" else "Premium Access Link (In-App)",
                             icon = Icons.Default.Diamond,
                             containerColor = GoldAccent,
                             contentColor = Color.Black,
@@ -571,7 +602,12 @@ fun PostDetailScreen(
                             testTag = "detail_download_premium_button",
                             onClick = {
                                 onDownloadClick(post.id, "premium")
-                                openDownloadUrl(context, premiumUrl, "Premium")
+                                if (premiumUrl.isNotBlank()) {
+                                    inAppBrowserTitle = "${post.title} — Premium"
+                                    inAppBrowserUrl = premiumUrl
+                                } else {
+                                    Toast.makeText(context, "Premium link is unavailable", Toast.LENGTH_SHORT).show()
+                                }
                             },
                             onCopy = {
                                 onDownloadClick(post.id, "premium_copy")
@@ -584,7 +620,7 @@ fun PostDetailScreen(
                         if (canAccessDirectLink) {
                             DownloadActionButton(
                                 title = "Direct Download",
-                                subtitle = if (!post.directLinkUrl.isNullOrBlank()) "Instant Mirror • Zero Waiting (Pro & Legendary)" else "Direct File Link",
+                                subtitle = if (!post.directLinkUrl.isNullOrBlank()) "Instant Mirror • Zero Waiting (In-App Browser)" else "Direct File Link (In-App)",
                                 icon = Icons.Default.Bolt,
                                 containerColor = ThemeEmerald,
                                 contentColor = Color.White,
@@ -592,7 +628,12 @@ fun PostDetailScreen(
                                 testTag = "detail_download_direct_button",
                                 onClick = {
                                     onDownloadClick(post.id, "direct")
-                                    openDownloadUrl(context, directUrl, "Direct Download")
+                                    if (directUrl.isNotBlank()) {
+                                        inAppBrowserTitle = "${post.title} — Direct Download"
+                                        inAppBrowserUrl = directUrl
+                                    } else {
+                                        Toast.makeText(context, "Direct Download link is unavailable", Toast.LENGTH_SHORT).show()
+                                    }
                                 },
                                 onCopy = {
                                     onDownloadClick(post.id, "direct_copy")
@@ -1074,31 +1115,23 @@ fun PostDetailScreen(
         }
     }
 
-    // Lightbox Dialog
-    if (isLightboxOpen) {
-        Dialog(onDismissRequest = { isLightboxOpen = false }) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black)
-            ) {
-                AsyncImage(
-                    model = images.getOrNull(selectedImageIndex) ?: post.imageUrl,
-                    contentDescription = null,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxSize()
-                )
-                IconButton(
-                    onClick = { isLightboxOpen = false },
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(16.dp)
-                        .background(Color.Black.copy(alpha = 0.6f), CircleShape)
-                ) {
-                    Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
-                }
-            }
-        }
+    // Full-Screen Swipeable Media Viewer (supports sliding through both images AND videos)
+    if (isMediaViewerOpen) {
+        SwipeableMediaViewerDialog(
+            mediaItems = mediaItems,
+            initialIndex = selectedMediaIndex.coerceIn(0, (mediaItems.size - 1).coerceAtLeast(0)),
+            onPageChanged = { newIdx -> selectedMediaIndex = newIdx },
+            onDismiss = { isMediaViewerOpen = false }
+        )
+    }
+
+    // In-App Browser Dialog
+    if (!inAppBrowserUrl.isNullOrBlank()) {
+        InAppBrowserDialog(
+            initialUrl = inAppBrowserUrl!!,
+            titleHint = inAppBrowserTitle,
+            onDismiss = { inAppBrowserUrl = null }
+        )
     }
 
     // Full Post CRUD Editor Dialog (Admin Only: Cover & Multi-Content Imgchest Uploads)
@@ -1151,6 +1184,418 @@ fun PostDetailScreen(
                 }
             }
         )
+    }
+}
+
+/**
+ * Asymmetric Docker / Bento Mosaic Media Grid matching the user's reference screenshot:
+ * - Single item: Full-width rounded card (320.dp height).
+ * - Multiple items (e.g., 3 images + 1 video): Paired in 2-column rows with alternating
+ *   wide/narrow weights (Row 0: 1.85f : 1f, Row 1: 1f : 1.85f, etc.).
+ * - Videos play inline with a VIDEO badge; tapping any tile opens the full-screen swipeable
+ *   pager at that item index so users can slide smoothly through all images and videos.
+ */
+@Composable
+private fun DockerMosaicMediaGrid(
+    mediaItems: List<String>,
+    fallbackPosterUrl: String?,
+    postTitle: String,
+    onMediaClick: (Int) -> Unit
+) {
+    if (mediaItems.size == 1) {
+        val singleUrl = mediaItems.first()
+        val isVid = isVideoMediaUrl(singleUrl)
+        if (isVid) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(340.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .testTag("docker_mosaic_tile_0")
+            ) {
+                VideoPlayerView(
+                    videoUrl = singleUrl,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Surface(
+                    color = Color.Black.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(10.dp)
+                        .clickable { onMediaClick(0) }
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Fullscreen,
+                            contentDescription = "Fullscreen",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("1/1", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+        } else {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(340.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .clickable { onMediaClick(0) }
+                    .testTag("docker_mosaic_tile_0")
+            ) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    AsyncImage(
+                        model = singleUrl,
+                        contentDescription = postTitle,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.6f),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(12.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ZoomIn,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(text = "1/1", color = Color.White, fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    val rows = remember(mediaItems) { mediaItems.chunked(2) }
+
+    Column(
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("docker_mosaic_grid")
+    ) {
+        rows.forEachIndexed { rowIndex, rowUrls ->
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(215.dp)
+            ) {
+                if (rowUrls.size == 1) {
+                    val globalIndex = rowIndex * 2
+                    DockerMosaicTile(
+                        mediaUrl = rowUrls[0],
+                        fallbackPosterUrl = fallbackPosterUrl,
+                        index = globalIndex,
+                        totalCount = mediaItems.size,
+                        onClick = { onMediaClick(globalIndex) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                    )
+                } else {
+                    // Alternating asymmetric weights matching the uploaded Docker view screenshot:
+                    // Even rows (0, 2...): Wide tile on left (1.85f), Portrait tile on right (1f)
+                    // Odd rows (1, 3...): Portrait tile on left (1f), Wide tile on right (1.85f)
+                    val leftWeight = if (rowIndex % 2 == 0) 1.85f else 1f
+                    val rightWeight = if (rowIndex % 2 == 0) 1f else 1.85f
+                    val leftGlobalIndex = rowIndex * 2
+                    val rightGlobalIndex = rowIndex * 2 + 1
+
+                    DockerMosaicTile(
+                        mediaUrl = rowUrls[0],
+                        fallbackPosterUrl = fallbackPosterUrl,
+                        index = leftGlobalIndex,
+                        totalCount = mediaItems.size,
+                        onClick = { onMediaClick(leftGlobalIndex) },
+                        modifier = Modifier
+                            .weight(leftWeight)
+                            .fillMaxHeight()
+                    )
+
+                    DockerMosaicTile(
+                        mediaUrl = rowUrls[1],
+                        fallbackPosterUrl = fallbackPosterUrl,
+                        index = rightGlobalIndex,
+                        totalCount = mediaItems.size,
+                        onClick = { onMediaClick(rightGlobalIndex) },
+                        modifier = Modifier
+                            .weight(rightWeight)
+                            .fillMaxHeight()
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DockerMosaicTile(
+    mediaUrl: String,
+    fallbackPosterUrl: String?,
+    index: Int,
+    totalCount: Int,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isVid = isVideoMediaUrl(mediaUrl)
+    Card(
+        shape = RoundedCornerShape(18.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        modifier = modifier
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick)
+            .testTag("docker_mosaic_tile_$index")
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            if (isVid) {
+                InlineVideoPreview(
+                    videoUrl = mediaUrl,
+                    thumbnailUrl = fallbackPosterUrl,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                AsyncImage(
+                    model = mediaUrl,
+                    contentDescription = "Gallery Media ${index + 1}",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            if (isVid) {
+                Surface(
+                    color = Color.Red.copy(alpha = 0.88f),
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PlayArrow,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text(
+                            text = "VIDEO",
+                            color = Color.White,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                color = Color.Black.copy(alpha = 0.58f),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(10.dp)
+            ) {
+                Text(
+                    text = "${index + 1}/$totalCount",
+                    color = Color.White,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun SwipeableMediaViewerDialog(
+    mediaItems: List<String>,
+    initialIndex: Int,
+    onPageChanged: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val pagerState = rememberPagerState(
+        initialPage = initialIndex.coerceIn(0, (mediaItems.size - 1).coerceAtLeast(0)),
+        pageCount = { mediaItems.size }
+    )
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(pagerState.currentPage) {
+        onPageChanged(pagerState.currentPage)
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.97f))
+                .testTag("swipeable_media_viewer_dialog")
+        ) {
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxSize()
+            ) { page ->
+                val url = mediaItems[page]
+                val isVid = isVideoMediaUrl(url)
+
+                if (isVid) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(vertical = 48.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        VideoPlayerView(
+                            videoUrl = url,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(420.dp)
+                        )
+                    }
+                } else {
+                    var scale by remember(page) { mutableFloatStateOf(1f) }
+                    var offsetX by remember(page) { mutableFloatStateOf(0f) }
+                    var offsetY by remember(page) { mutableFloatStateOf(0f) }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(page) {
+                                detectTransformGestures { _, pan, zoom, _ ->
+                                    val newScale = (scale * zoom).coerceIn(1f, 4f)
+                                    scale = newScale
+                                    if (newScale > 1f) {
+                                        offsetX += pan.x
+                                        offsetY += pan.y
+                                    } else {
+                                        offsetX = 0f
+                                        offsetY = 0f
+                                    }
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AsyncImage(
+                            model = url,
+                            contentDescription = "Media ${page + 1}",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer(
+                                    scaleX = scale,
+                                    scaleY = scale,
+                                    translationX = offsetX,
+                                    translationY = offsetY
+                                )
+                        )
+                    }
+                }
+            }
+
+            // Top bar with counter & close button
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .padding(16.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    color = Color.Black.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(20.dp),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.15f))
+                ) {
+                    val currentUrl = mediaItems.getOrNull(pagerState.currentPage).orEmpty()
+                    val typeTag = if (isVideoMediaUrl(currentUrl)) "VIDEO" else "IMAGE"
+                    Text(
+                        text = "${pagerState.currentPage + 1} / ${mediaItems.size} • $typeTag",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                    )
+                }
+
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .background(Color.Black.copy(alpha = 0.65f), CircleShape)
+                        .testTag("close_media_viewer_button")
+                ) {
+                    Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
+                }
+            }
+
+            // Left / Right Quick Slide Arrows when multiple items exist
+            if (mediaItems.size > 1) {
+                if (pagerState.currentPage > 0) {
+                    IconButton(
+                        onClick = {
+                            scope.launch {
+                                pagerState.animateScrollToPage(pagerState.currentPage - 1)
+                            }
+                        },
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .padding(start = 10.dp)
+                            .background(Color.Black.copy(alpha = 0.55f), CircleShape)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ChevronLeft,
+                            contentDescription = "Previous Media",
+                            tint = Color.White
+                        )
+                    }
+                }
+                if (pagerState.currentPage < mediaItems.size - 1) {
+                    IconButton(
+                        onClick = {
+                            scope.launch {
+                                pagerState.animateScrollToPage(pagerState.currentPage + 1)
+                            }
+                        },
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(end = 10.dp)
+                            .background(Color.Black.copy(alpha = 0.55f), CircleShape)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ChevronRight,
+                            contentDescription = "Next Media",
+                            tint = Color.White
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1254,26 +1699,6 @@ private fun DownloadActionButton(
                 )
             }
         }
-    }
-}
-
-private fun openDownloadUrl(context: Context, url: String, label: String) {
-    if (url.isBlank()) {
-        Toast.makeText(context, "$label link is unavailable", Toast.LENGTH_SHORT).show()
-        return
-    }
-    val cleanUrl = if (!url.startsWith("http://") && !url.startsWith("https://")) {
-        "https://$url"
-    } else {
-        url
-    }
-    try {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(cleanUrl)).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        context.startActivity(intent)
-    } catch (_: Exception) {
-        Toast.makeText(context, "No browser app found to open link", Toast.LENGTH_SHORT).show()
     }
 }
 

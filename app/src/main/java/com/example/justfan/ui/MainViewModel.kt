@@ -13,13 +13,26 @@ import com.example.justfan.data.model.UserPreferencesState
 import com.example.justfan.data.model.UserProfile
 import com.example.justfan.data.repository.JustFanRepository
 import com.example.justfan.util.DeviceBiometricInfo
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     val repository = JustFanRepository(application.applicationContext)
+
+    private val _pendingDeepLinkPostId = MutableStateFlow<String?>(null)
+    val pendingDeepLinkPostId: StateFlow<String?> = _pendingDeepLinkPostId.asStateFlow()
+
+    fun setPendingDeepLinkPostId(postSlug: String?) {
+        _pendingDeepLinkPostId.value = postSlug?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    fun consumePendingDeepLinkPostId() {
+        _pendingDeepLinkPostId.value = null
+    }
 
     val posts: StateFlow<List<PostEntity>> = repository.allPosts
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())

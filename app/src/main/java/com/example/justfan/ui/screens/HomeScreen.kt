@@ -35,6 +35,7 @@ import com.example.justfan.data.model.PostEntity
 import com.example.justfan.data.model.RequestEntity
 import com.example.justfan.ui.components.CompactPostCard
 import com.example.justfan.ui.components.DiscoverSection
+import com.example.justfan.ui.components.InAppBrowserDialog
 import com.example.justfan.ui.components.SuccessfulRequestUploadsSection
 import com.example.justfan.ui.components.TrendingCarousel
 
@@ -54,9 +55,17 @@ fun HomeScreen(
     externalSearchQuery: String = "",
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
     var searchQuery by remember(externalSearchQuery) { mutableStateOf(externalSearchQuery) }
     var selectedFilter by remember { mutableStateOf("All") }
+    var inAppBrowserTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    inAppBrowserTarget?.let { (url, title) ->
+        InAppBrowserDialog(
+            initialUrl = url,
+            initialTitle = title,
+            onDismiss = { inAppBrowserTarget = null }
+        )
+    }
 
     val filteredPosts = remember(posts, searchQuery, selectedFilter) {
         posts.filter { post ->
@@ -186,10 +195,7 @@ fun HomeScreen(
                                 onDownloadClick(post)
                                 val url = post.directLinkUrl?.ifBlank { null } ?: post.linkUrl
                                 if (url.isNotBlank()) {
-                                    try {
-                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url.trim()))
-                                        context.startActivity(intent)
-                                    } catch (_: Exception) {}
+                                    inAppBrowserTarget = url.trim() to post.title
                                 }
                             }
                         )

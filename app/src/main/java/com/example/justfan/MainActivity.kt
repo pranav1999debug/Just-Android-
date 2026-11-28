@@ -36,35 +36,57 @@ class MainActivity : FragmentActivity() {
             com.example.justfan.data.notification.OneSignalManager.setPendingTargetScreen(targetScreen)
         }
         val data: Uri? = intent?.data
-        if (data != null && data.scheme == "justfan" && data.host == "auth-callback") {
-            val fragment = data.fragment ?: data.encodedFragment
-            if (!fragment.isNullOrBlank()) {
-                try {
-                    val params = fragment.split("&").associate {
-                        val parts = it.split("=", limit = 2)
-                        val k = parts.getOrElse(0) { "" }
-                        val v = parts.getOrElse(1) { "" }
-                        k to Uri.decode(v)
-                    }
-                    val accessToken = params["access_token"]
-                    val refreshToken = params["refresh_token"]
-                    if (!accessToken.isNullOrBlank()) {
-                        val (jwtUid, jwtEmail, jwtName) = SupabaseClient.extractUserFromJwt(accessToken)
-                        val resolvedEmail = (jwtEmail ?: params["email"]).orEmpty()
-                        if (resolvedEmail.isNotBlank()) {
-                            val resolvedName = (jwtName ?: params["name"] ?: resolvedEmail.substringBefore("@"))
-                            viewModel.signInWithGoogle(
-                                email = resolvedEmail,
-                                name = resolvedName,
-                                accessToken = accessToken,
-                                refreshToken = refreshToken,
-                                userId = jwtUid ?: params["user_id"]
-                            )
-                            Log.i("MainActivity", "OAuth callback signed in $resolvedEmail")
+        if (data != null) {
+            if (data.scheme == "justfan" && data.host == "auth-callback") {
+                val fragment = data.fragment ?: data.encodedFragment
+                if (!fragment.isNullOrBlank()) {
+                    try {
+                        val params = fragment.split("&").associate {
+                            val parts = it.split("=", limit = 2)
+                            val k = parts.getOrElse(0) { "" }
+                            val v = parts.getOrElse(1) { "" }
+                            k to Uri.decode(v)
                         }
+                        val accessToken = params["access_token"]
+                        val refreshToken = params["refresh_token"]
+                        if (!accessToken.isNullOrBlank()) {
+                            val (jwtUid, jwtEmail, jwtName) = SupabaseClient.extractUserFromJwt(accessToken)
+                            val resolvedEmail = (jwtEmail ?: params["email"]).orEmpty()
+                            if (resolvedEmail.isNotBlank()) {
+                                val resolvedName = (jwtName ?: params["name"] ?: resolvedEmail.substringBefore("@"))
+                                viewModel.signInWithGoogle(
+                                    email = resolvedEmail,
+                                    name = resolvedName,
+                                    accessToken = accessToken,
+                                    refreshToken = refreshToken,
+                                    userId = jwtUid ?: params["user_id"]
+                                )
+                                Log.i("MainActivity", "OAuth callback signed in $resolvedEmail")
+                            }
+                        }
+                    } catch (e: Exception) {
+                        Log.e("MainActivity", "Error parsing auth-callback URI", e)
                     }
-                } catch (e: Exception) {
-                    Log.e("MainActivity", "Error parsing auth-callback URI", e)
+                }
+            } else {
+                // Check for post deep link:
+                // e.g. https://onlyforjustfans.netlify.app/post/92dbe739 or justfan://post/92dbe739
+                val segments = data.pathSegments.orEmpty()
+                val postSlug = when {
+                    data.scheme == "justfan" && data.host == "post" -> {
+                        segments.firstOrNull() ?: data.getQueryParameter("id")
+                    }
+                    segments.size >= 2 && segments[0].equals("post", ignoreCase = true) -> {
+                        segments[1]
+                    }
+                    !data.getQueryParameter("post").isNullOrBlank() -> {
+                        data.getQueryParameter("post")
+                    }
+                    else -> null
+                }
+                if (!postSlug.isNullOrBlank()) {
+                    Log.i("MainActivity", "Deep link opened for post slug: $postSlug")
+                    viewModel.setPendingDeepLinkPostId(postSlug)
                 }
             }
         }

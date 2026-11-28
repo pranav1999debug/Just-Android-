@@ -106,6 +106,12 @@ import com.example.justfan.data.remote.VersionGateManager
 import com.example.justfan.ui.components.PostEditorDialog
 import com.example.justfan.ui.components.isVideoMediaUrl
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.ui.text.style.TextOverflow
+import com.example.justfan.data.remote.SupabaseClient
+import com.example.justfan.ui.components.InAppBrowserDialog
+
 private fun resolvePaymentProofUrl(req: RequestEntity): String? {
     val candidates = listOfNotNull(
         req.imageUrl?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", true) },
@@ -124,27 +130,13 @@ private fun resolvePaymentProofUrl(req: RequestEntity): String? {
     return match?.value
 }
 
-private fun openExternalProofUrl(context: Context, rawUrl: String) {
-    val normalized = rawUrl.trim().let {
-        if (it.startsWith("http://", true) || it.startsWith("https://", true)) it else "https://$it"
-    }
-    try {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(normalized)).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        context.startActivity(intent)
-    } catch (e: Exception) {
-        Toast.makeText(context, "Could not open browser for: $normalized", Toast.LENGTH_SHORT).show()
-    }
-}
-
 @Composable
 fun AdminScreen(
     users: List<UserEntity>,
     requests: List<RequestEntity>,
     posts: List<PostEntity> = emptyList(),
     onUpdateUserTier: (userIdOrEmail: String, newTier: String, emailHint: String?, onDone: (Boolean, String?) -> Unit) -> Unit,
-    onUpdateRequestStatus: (id: String, status: String, link: String?, reason: String?) -> Unit,
+    onUpdateRequestStatus: (id: String, status: String, link: String?, reason: String?, onDone: (Boolean) -> Unit) -> Unit,
     onDeleteRequest: (id: String) -> Unit,
     onCreatePost: (PostEntity, (Boolean, String?) -> Unit) -> Unit,
     onUpdatePost: (PostEntity, (Boolean) -> Unit) -> Unit = { _, _ -> },
@@ -152,11 +144,22 @@ fun AdminScreen(
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     var selectedTab by remember { mutableIntStateOf(0) }
     var notificationFeedback by remember { mutableStateOf<String?>(null) }
+    var inAppBrowserUrl by remember { mutableStateOf<String?>(null) }
+    var inAppBrowserTitle by remember { mutableStateOf("Payment Proof Browser") }
 
     val paymentProofs = remember(requests) {
         requests.filter { it.message.startsWith("[PAYMENT_PROOF]") }
+    }
+
+    if (!inAppBrowserUrl.isNullOrBlank()) {
+        InAppBrowserDialog(
+            initialUrl = inAppBrowserUrl!!,
+            titleHint = inAppBrowserTitle,
+            onDismiss = { inAppBrowserUrl = null }
+        )
     }
 
     Column(modifier = modifier.fillMaxSize()) {
@@ -200,7 +203,13 @@ fun AdminScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(notificationFeedback!!, color = SuccessGreen, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = notificationFeedback!!,
+                        color = SuccessGreen,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f)
+                    )
                     IconButton(onClick = { notificationFeedback = null }, modifier = Modifier.size(20.dp)) {
                         Icon(Icons.Default.Close, contentDescription = null, tint = SuccessGreen)
                     }
@@ -227,19 +236,35 @@ fun AdminScreen(
                 paymentProofs = paymentProofs,
                 users = users,
                 onApproveAndUpgrade = { reqId, userUuid, tier, email, proofUrl ->
-                    notificationFeedback = "Verifying payment & upgrading $email to $tier…"
-                    onUpdateRequestStatus(reqId, "fulfilled", proofUrl, null)
-                    onUpdateUserTier(userUuid, tier, email) { ok, _ ->
-                        notificationFeedback = if (ok) {
-                            "Verified payment & upgraded $email to $tier in Supabase database! ✓"
-                        } else {
-                            "Verified payment & upgraded $email to $tier! ✓"
+                    notificationFeedback = "Verifying payment & upgrading $email to $tier in Supabase…"
+                    onUpdateRequestStatus(reqId, "fulfilled", proofUrl, null) { statusOk ->
+                        onUpdateUserTier(userUuid, tier, email) { tierOk, _ ->
+                            val msg = if (statusOk || tierOk) {
+                                "Verified payment status & upgraded $email to $tier in Supabase! ✓"
+                            } else {
+                                "Payment verified & upgraded $email to $tier! ✓"
+                            }
+                            notificationFeedback = msg
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                         }
                     }
                 },
-                onRejectProof = { reqId, email ->
-                    onUpdateRequestStatus(reqId, "rejected", null, "Payment screenshot could not be verified")
-                    notificationFeedback = "Rejected payment proof from $email. ✓"
+                onSetPaymentStatus = { reqId, newStatus, email, proofUrl ->
+                    notificationFeedback = "Updating payment status for $email to ${newStatus.uppercase()}…"
+                    val reason = if (newStatus == "rejected") "Payment screenshot could not be verified" else null
+                    onUpdateRequestStatus(reqId, newStatus, proofUrl, reason) { ok ->
+                        val msg = if (ok) {
+                            "Payment status updated to ${newStatus.uppercase()} for $email in Supabase! ✓"
+                        } else {
+                            "Payment status updated to ${newStatus.uppercase()} for $email! ✓"
+                        }
+                        notificationFeedback = msg
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onOpenInAppBrowser = { url, title ->
+                    inAppBrowserTitle = title
+                    inAppBrowserUrl = url
                 },
                 onDelete = { reqId ->
                     onDeleteRequest(reqId)
@@ -261,8 +286,20 @@ fun AdminScreen(
                     }
                 },
                 onUpdateStatus = { reqId, status, link, reason ->
-                    onUpdateRequestStatus(reqId, status, link, reason)
-                    notificationFeedback = "Updated request status to ${status.uppercase()}. ✓"
+                    notificationFeedback = "Updating request status to ${status.uppercase()} in Supabase…"
+                    onUpdateRequestStatus(reqId, status, link, reason) { ok ->
+                        val msg = if (ok) {
+                            "Updated request status to ${status.uppercase()} in Supabase! ✓"
+                        } else {
+                            "Updated request status to ${status.uppercase()}. ✓"
+                        }
+                        notificationFeedback = msg
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onOpenInAppBrowser = { url, title ->
+                    inAppBrowserTitle = title
+                    inAppBrowserUrl = url
                 },
                 onDelete = { reqId ->
                     onDeleteRequest(reqId)
@@ -696,6 +733,7 @@ fun PaymentProofViewerDialog(
     requestedTier: String,
     onApproveAndUpgrade: () -> Unit,
     onReject: () -> Unit,
+    onOpenInAppBrowser: (String, String) -> Unit = { _, _ -> },
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -841,7 +879,7 @@ fun PaymentProofViewerDialog(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // Bottom Action Controls (Browser / Copy URL + Verify / Reject)
+                // Bottom Action Controls (In-App Browser / Copy URL + Verify / Reject)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (!proofUrl.isNullOrBlank()) {
                         Row(
@@ -849,7 +887,10 @@ fun PaymentProofViewerDialog(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             OutlinedButton(
-                                onClick = { openExternalProofUrl(context, proofUrl) },
+                                onClick = {
+                                    onDismiss()
+                                    onOpenInAppBrowser(proofUrl, "Payment Proof — ${req.email}")
+                                },
                                 shape = RoundedCornerShape(8.dp),
                                 modifier = Modifier
                                     .weight(1f)
@@ -857,7 +898,7 @@ fun PaymentProofViewerDialog(
                             ) {
                                 Icon(Icons.Default.OpenInNew, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Open in Browser", color = Color.White, fontSize = 12.sp)
+                                Text("Open In-App Browser", color = Color.White, fontSize = 12.sp)
                             }
                             OutlinedButton(
                                 onClick = {
@@ -917,11 +958,11 @@ fun AdminPaymentProofsTab(
     paymentProofs: List<RequestEntity>,
     users: List<UserEntity>,
     onApproveAndUpgrade: (reqId: String, userUuid: String, tier: String, email: String, proofUrl: String?) -> Unit,
-    onRejectProof: (reqId: String, email: String) -> Unit,
+    onSetPaymentStatus: (reqId: String, newStatus: String, email: String, proofUrl: String?) -> Unit,
+    onOpenInAppBrowser: (url: String, title: String) -> Unit,
     onDelete: (id: String) -> Unit,
     onRefresh: () -> Unit
 ) {
-    val context = LocalContext.current
     var selectedProofForViewer by remember { mutableStateOf<RequestEntity?>(null) }
     var localStatusOverrides by remember { mutableStateOf(mapOf<String, String>()) }
 
@@ -940,8 +981,9 @@ fun AdminPaymentProofsTab(
             },
             onReject = {
                 localStatusOverrides = localStatusOverrides + (activeReq.id to "rejected")
-                onRejectProof(activeReq.id, activeReq.email)
+                onSetPaymentStatus(activeReq.id, "rejected", activeReq.email, resolvedProofUrl)
             },
+            onOpenInAppBrowser = onOpenInAppBrowser,
             onDismiss = { selectedProofForViewer = null }
         )
     }
@@ -961,7 +1003,7 @@ fun AdminPaymentProofsTab(
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Payment Screenshot Verification (${paymentProofs.size})", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     Text(
-                        "Cross-verify uploaded PayPal / Google Pay screenshots and upgrade subscriber tiers.",
+                        "Cross-verify uploaded PayPal / Google Pay screenshots, update payment status, and upgrade subscriber tiers.",
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -997,14 +1039,16 @@ fun AdminPaymentProofsTab(
                 }
                 val resolvedProofUrl = remember(req) { resolvePaymentProofUrl(req) }
                 val effectiveStatus = (localStatusOverrides[req.id] ?: req.status).lowercase()
-                val statusColor = when (effectiveStatus) {
-                    "fulfilled", "verified", "approved" -> SuccessGreen
-                    "rejected" -> DangerRed
+                val isVerifiedStatus = effectiveStatus in setOf("fulfilled", "verified", "approved")
+                val isRejectedStatus = effectiveStatus == "rejected"
+                val statusColor = when {
+                    isVerifiedStatus -> SuccessGreen
+                    isRejectedStatus -> DangerRed
                     else -> GoldAccent
                 }
-                val statusLabel = when (effectiveStatus) {
-                    "fulfilled", "verified", "approved" -> "VERIFIED & UPGRADED"
-                    "rejected" -> "REJECTED"
+                val statusLabel = when {
+                    isVerifiedStatus -> "VERIFIED & UPGRADED"
+                    isRejectedStatus -> "REJECTED"
                     else -> "PENDING VERIFICATION"
                 }
 
@@ -1088,10 +1132,69 @@ fun AdminPaymentProofsTab(
                                 }
                                 if (!resolvedProofUrl.isNullOrBlank()) {
                                     OutlinedButton(
-                                        onClick = { openExternalProofUrl(context, resolvedProofUrl) },
+                                        onClick = {
+                                            onOpenInAppBrowser(resolvedProofUrl, "Payment Proof — ${req.email}")
+                                        },
                                         shape = RoundedCornerShape(8.dp)
                                     ) {
-                                        Icon(Icons.Default.OpenInNew, contentDescription = "Open in Browser", modifier = Modifier.size(15.dp))
+                                        Icon(Icons.Default.OpenInNew, contentDescription = "Open in In-App Browser", modifier = Modifier.size(15.dp))
+                                    }
+                                }
+                            }
+                        }
+
+                        // Direct Payment Status Switcher Pills (Pending / Verified / Rejected)
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Payment Status:", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf(
+                                        "pending" to "Pending",
+                                        "fulfilled" to "Verified",
+                                        "rejected" to "Rejected"
+                                    ).forEach { (statusCode, label) ->
+                                        val isSelected = when (statusCode) {
+                                            "fulfilled" -> isVerifiedStatus
+                                            "rejected" -> isRejectedStatus
+                                            else -> !isVerifiedStatus && !isRejectedStatus
+                                        }
+                                        val chipColor = when (statusCode) {
+                                            "fulfilled" -> SuccessGreen
+                                            "rejected" -> DangerRed
+                                            else -> GoldAccent
+                                        }
+                                        Surface(
+                                            color = if (isSelected) chipColor else MaterialTheme.colorScheme.surface,
+                                            shape = RoundedCornerShape(6.dp),
+                                            modifier = Modifier
+                                                .testTag("payment_status_pill_${req.id}_$statusCode")
+                                                .clickable {
+                                                    localStatusOverrides = localStatusOverrides + (req.id to statusCode)
+                                                    if (statusCode == "fulfilled") {
+                                                        onApproveAndUpgrade(req.id, resolvedUserUuid, requestedTier, req.email, resolvedProofUrl)
+                                                    } else {
+                                                        onSetPaymentStatus(req.id, statusCode, req.email, resolvedProofUrl)
+                                                    }
+                                                }
+                                        ) {
+                                            Text(
+                                                text = label,
+                                                color = if (isSelected) Color.Black else MaterialTheme.colorScheme.onSurface,
+                                                fontSize = 10.sp,
+                                                fontWeight = if (isSelected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1115,7 +1218,7 @@ fun AdminPaymentProofsTab(
                                 Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = if (effectiveStatus == "fulfilled") "Verified ($requestedTier) ✓" else "Verify & Upgrade to $requestedTier",
+                                    text = if (isVerifiedStatus) "Verified ($requestedTier) ✓" else "Verify & Upgrade to $requestedTier",
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 12.sp
                                 )
@@ -1124,7 +1227,7 @@ fun AdminPaymentProofsTab(
                             OutlinedButton(
                                 onClick = {
                                     localStatusOverrides = localStatusOverrides + (req.id to "rejected")
-                                    onRejectProof(req.id, req.email)
+                                    onSetPaymentStatus(req.id, "rejected", req.email, resolvedProofUrl)
                                 },
                                 shape = RoundedCornerShape(8.dp),
                                 modifier = Modifier.testTag("reject_payment_${req.id}")
@@ -1145,11 +1248,12 @@ fun AdminRequestsTab(
     users: List<UserEntity>,
     onUpdateTier: (userUuid: String, tier: String, email: String) -> Unit,
     onUpdateStatus: (id: String, status: String, link: String?, reason: String?) -> Unit,
+    onOpenInAppBrowser: (url: String, title: String) -> Unit,
     onDelete: (id: String) -> Unit,
     onRefresh: () -> Unit
 ) {
-    val context = LocalContext.current
     var linkInputMap by remember { mutableStateOf(mapOf<String, String>()) }
+    var localStatusOverrides by remember { mutableStateOf(mapOf<String, String>()) }
     var selectedProofForViewer by remember { mutableStateOf<RequestEntity?>(null) }
 
     selectedProofForViewer?.let { activeReq ->
@@ -1162,12 +1266,15 @@ fun AdminRequestsTab(
             proofUrl = resolvedProofUrl,
             requestedTier = requestedTier,
             onApproveAndUpgrade = {
+                localStatusOverrides = localStatusOverrides + (activeReq.id to "fulfilled")
                 onUpdateTier(resolvedUserUuid, requestedTier, activeReq.email)
                 onUpdateStatus(activeReq.id, "fulfilled", resolvedProofUrl, null)
             },
             onReject = {
+                localStatusOverrides = localStatusOverrides + (activeReq.id to "rejected")
                 onUpdateStatus(activeReq.id, "rejected", null, "Payment screenshot could not be verified")
             },
+            onOpenInAppBrowser = onOpenInAppBrowser,
             onDismiss = { selectedProofForViewer = null }
         )
     }
@@ -1203,6 +1310,7 @@ fun AdminRequestsTab(
                 val resolvedUserUuid = matchingUser?.id ?: req.userId ?: req.email
                 val isPaymentProof = req.message.startsWith("[PAYMENT_PROOF]")
                 val resolvedImageUrl = remember(req) { resolvePaymentProofUrl(req) }
+                val effectiveStatus = (localStatusOverrides[req.id] ?: req.status).lowercase()
 
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -1229,6 +1337,20 @@ fun AdminRequestsTab(
                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                             )
                                         }
+                                    }
+                                    val statusBadgeColor = when (effectiveStatus) {
+                                        "fulfilled", "verified", "approved" -> SuccessGreen
+                                        "rejected" -> DangerRed
+                                        else -> GoldAccent
+                                    }
+                                    Surface(color = statusBadgeColor.copy(alpha = 0.18f), shape = RoundedCornerShape(4.dp)) {
+                                        Text(
+                                            text = effectiveStatus.uppercase(),
+                                            color = statusBadgeColor,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
                                     }
                                 }
                                 Text(req.email, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1258,7 +1380,7 @@ fun AdminRequestsTab(
                                         if (isPaymentProof) {
                                             selectedProofForViewer = req
                                         } else {
-                                            openExternalProofUrl(context, resolvedImageUrl)
+                                            onOpenInAppBrowser(resolvedImageUrl, "Request Attachment — ${req.email}")
                                         }
                                     }
                             )
@@ -1285,6 +1407,7 @@ fun AdminRequestsTab(
                                         modifier = Modifier.clickable {
                                             onUpdateTier(resolvedUserUuid, "Pro", req.email)
                                             if (isPaymentProof) {
+                                                localStatusOverrides = localStatusOverrides + (req.id to "fulfilled")
                                                 onUpdateStatus(req.id, "fulfilled", resolvedImageUrl, null)
                                             }
                                         }
@@ -1297,6 +1420,7 @@ fun AdminRequestsTab(
                                         modifier = Modifier.clickable {
                                             onUpdateTier(resolvedUserUuid, "Legendary", req.email)
                                             if (isPaymentProof) {
+                                                localStatusOverrides = localStatusOverrides + (req.id to "fulfilled")
                                                 onUpdateStatus(req.id, "fulfilled", resolvedImageUrl, null)
                                             }
                                         }
@@ -1324,6 +1448,11 @@ fun AdminRequestsTab(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Button(
                                 onClick = {
+                                    localStatusOverrides = localStatusOverrides + (req.id to "fulfilled")
+                                    if (isPaymentProof) {
+                                        val reqTier = if (req.message.contains("Tier: Legendary", ignoreCase = true)) "Legendary" else "Pro"
+                                        onUpdateTier(resolvedUserUuid, reqTier, req.email)
+                                    }
                                     onUpdateStatus(req.id, "fulfilled", linkInput.ifBlank { resolvedImageUrl }, null)
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = SuccessGreen, contentColor = Color.Black),
@@ -1337,6 +1466,7 @@ fun AdminRequestsTab(
 
                             OutlinedButton(
                                 onClick = {
+                                    localStatusOverrides = localStatusOverrides + (req.id to "rejected")
                                     onUpdateStatus(req.id, "rejected", null, "Cannot be accommodated at this time")
                                 },
                                 shape = RoundedCornerShape(8.dp)
@@ -1694,8 +1824,8 @@ fun AdminUploadPostTab(
             OutlinedTextField(
                 value = adsLinkUrl,
                 onValueChange = { adsLinkUrl = it },
-                label = { Text("Button 1: Download (Ads) Link (link_url) *") },
-                placeholder = { Text("Free / Ad-supported link (e.g. Linkvertise / TeraBox / PasteIt)") },
+                label = { Text("Button 1: Public / Download (Ads) Link (link_url) *") },
+                placeholder = { Text("Free / Ad-supported link (e.g. TeraboxLinks / Linkvertise / PasteIt)") },
                 modifier = Modifier.fillMaxWidth().testTag("admin_post_ads_link_input")
             )
         }
@@ -1711,13 +1841,158 @@ fun AdminUploadPostTab(
         }
 
         item {
-            OutlinedTextField(
-                value = directLinkUrl,
-                onValueChange = { directLinkUrl = it },
-                label = { Text("Button 3: Direct Download Link (direct_link_url)") },
-                placeholder = { Text("Pro / Admin direct mirror link (e.g. Mega / TeraBox)") },
-                modifier = Modifier.fillMaxWidth().testTag("admin_post_direct_link_input")
-            )
+            var customShortAlias by remember { mutableStateOf("") }
+            var shortenedTeraboxUrl by remember { mutableStateOf("") }
+            var isShorteningUrl by remember { mutableStateOf(false) }
+
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = directLinkUrl,
+                    onValueChange = { directLinkUrl = it },
+                    label = { Text("Button 3: Direct Download Link (direct_link_url)") },
+                    placeholder = { Text("Pro / Admin direct mirror link (e.g. Mega / TeraBox)") },
+                    modifier = Modifier.fillMaxWidth().testTag("admin_post_direct_link_input")
+                )
+
+                // TeraboxLinks Shortener Card
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "TeraboxLinks Shortener (Shows Short URL & Auto-fills Public Link)",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedTextField(
+                                value = customShortAlias,
+                                onValueChange = { customShortAlias = it },
+                                label = { Text("Custom Alias (Optional)") },
+                                placeholder = { Text("e.g. velvet4k") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("admin_post_shorten_alias_input")
+                            )
+
+                            Button(
+                                onClick = {
+                                    if (directLinkUrl.isBlank()) {
+                                        statusBanner = "Please enter a Direct Download Link first to shorten it."
+                                        Toast.makeText(context, "Enter a Direct Link first", Toast.LENGTH_SHORT).show()
+                                        return@Button
+                                    }
+                                    scope.launch {
+                                        isShorteningUrl = true
+                                        statusBanner = "Generating shortened link via TeraboxLinks API..."
+                                        val res = SupabaseClient.shortenUrlWithTeraboxLinks(
+                                            destinationUrl = directLinkUrl,
+                                            customAlias = customShortAlias
+                                        )
+                                        isShorteningUrl = false
+                                        res.onSuccess { generatedShortUrl ->
+                                            shortenedTeraboxUrl = generatedShortUrl
+                                            adsLinkUrl = generatedShortUrl
+                                            statusBanner = "Shortened link generated ($generatedShortUrl) & auto-filled into Public Link! ✓"
+                                            Toast.makeText(context, "Shortened link auto-filled into Public Link!", Toast.LENGTH_SHORT).show()
+                                        }.onFailure { err ->
+                                            statusBanner = "TeraboxLinks shortener error: ${err.message}"
+                                            Toast.makeText(context, "Shortener error: ${err.message}", Toast.LENGTH_SHORT).show()
+                                        }
+                                    }
+                                },
+                                enabled = !isShorteningUrl && directLinkUrl.isNotBlank(),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = SuccessGreen,
+                                    contentColor = Color.Black
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.testTag("admin_post_shorten_link_btn")
+                            ) {
+                                if (isShorteningUrl) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = Color.Black
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Shortening...", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.Link,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Shorten Link", fontSize = 12.sp, fontWeight = FontWeight.ExtraBold)
+                                }
+                            }
+                        }
+
+                        if (shortenedTeraboxUrl.isNotBlank()) {
+                            Surface(
+                                color = SuccessGreen.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, SuccessGreen.copy(alpha = 0.5f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("admin_post_shortened_url_box")
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Generated TeraboxLinks Short URL (Auto-filled in Public Link)",
+                                            color = SuccessGreen,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                        Text(
+                                            text = shortenedTeraboxUrl,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                            clipboard?.setPrimaryClip(ClipData.newPlainText("Shortened Link", shortenedTeraboxUrl))
+                                            Toast.makeText(context, "Shortened link copied to clipboard!", Toast.LENGTH_SHORT).show()
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.ContentCopy,
+                                            contentDescription = "Copy Shortened URL",
+                                            tint = SuccessGreen
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         item {

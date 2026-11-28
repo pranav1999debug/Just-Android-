@@ -260,7 +260,15 @@ fun SuccessfulRequestUploadsSection(
     requests: List<RequestEntity>,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
+    var inAppBrowserTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+
+    inAppBrowserTarget?.let { (url, title) ->
+        InAppBrowserDialog(
+            initialUrl = url,
+            initialTitle = title,
+            onDismiss = { inAppBrowserTarget = null }
+        )
+    }
 
     val fulfilledRequests = remember(requests) {
         requests.filter { req ->
@@ -350,9 +358,7 @@ fun SuccessfulRequestUploadsSection(
                         .height(78.dp)
                         .clickable {
                             if (refLink.isNotBlank()) {
-                                try {
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(refLink)))
-                                } catch (_: Exception) {}
+                                inAppBrowserTarget = refLink to cleanDetails
                             }
                         }
                 ) {
@@ -434,9 +440,7 @@ fun SuccessfulRequestUploadsSection(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(4.dp))
                                         .clickable {
-                                            try {
-                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(refLink)))
-                                            } catch (_: Exception) {}
+                                            inAppBrowserTarget = refLink to cleanDetails
                                         }
                                 ) {
                                     Icon(
@@ -548,6 +552,20 @@ private fun DiscoverCardItem(
     onClick: () -> Unit,
     index: Int
 ) {
+    val videoUrl = remember(post.id, post.imageUrl, post.contentImages, post.directLinkUrl, post.linkUrl) {
+        when {
+            isVideoMediaUrl(post.imageUrl) -> post.imageUrl
+            post.contentImages.any { isVideoMediaUrl(it) } -> post.contentImages.first { isVideoMediaUrl(it) }
+            isVideoMediaUrl(post.directLinkUrl) -> post.directLinkUrl
+            isVideoMediaUrl(post.linkUrl) -> post.linkUrl
+            else -> null
+        }
+    }
+    val fallbackPoster = remember(post.imageUrl, post.contentImages) {
+        post.imageUrl.takeIf { !isVideoMediaUrl(it) }
+            ?: post.contentImages.firstOrNull { !isVideoMediaUrl(it) }
+    }
+
     Card(
         modifier = Modifier
             .testTag("discover_item_$index")
@@ -559,12 +577,38 @@ private fun DiscoverCardItem(
         elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            AsyncImage(
-                model = post.imageUrl,
-                contentDescription = post.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
+            if (!videoUrl.isNullOrBlank()) {
+                InlineVideoPreview(
+                    videoUrl = videoUrl,
+                    thumbnailUrl = fallbackPoster,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                AsyncImage(
+                    model = post.imageUrl,
+                    contentDescription = post.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            if (!videoUrl.isNullOrBlank()) {
+                Surface(
+                    color = Color.Black.copy(alpha = 0.72f),
+                    shape = RoundedCornerShape(4.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                ) {
+                    Text(
+                        text = "▶ VIDEO",
+                        color = Color.White,
+                        fontSize = 8.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                    )
+                }
+            }
 
             Surface(
                 color = Color.Black.copy(alpha = 0.7f),
@@ -605,3 +649,4 @@ private fun DiscoverCardItem(
         }
     }
 }
+

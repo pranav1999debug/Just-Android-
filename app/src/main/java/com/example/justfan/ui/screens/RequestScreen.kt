@@ -38,6 +38,7 @@ import com.example.justfan.data.model.RequestQuota
 import com.example.justfan.data.model.UserProfile
 import com.example.justfan.data.remote.ImgchestUploader
 import com.example.justfan.data.remote.MediaUploadClient
+import com.example.justfan.ui.components.InAppBrowserDialog
 import com.example.justfan.ui.theme.DangerRed
 import com.example.justfan.ui.theme.GoldAccent
 import com.example.justfan.ui.theme.SuccessGreen
@@ -814,10 +815,18 @@ private fun RequestShowcaseCard(
     request: RequestEntity,
     isPersonal: Boolean
 ) {
-    val context = LocalContext.current
     val refLink: String? = extractRequestRefUrl(request)
     val cleanMessage: String = extractRequestCleanMessage(request.message)
     val statusLower = request.status.lowercase()
+    var inAppBrowserUrl by remember { mutableStateOf<String?>(null) }
+
+    if (!inAppBrowserUrl.isNullOrBlank()) {
+        InAppBrowserDialog(
+            initialUrl = inAppBrowserUrl!!,
+            initialTitle = request.name ?: "Request Link",
+            onDismiss = { inAppBrowserUrl = null }
+        )
+    }
 
     val (badgeLabel, badgeColor) = when (statusLower) {
         "fulfilled", "delivered", "completed", "approved" -> "FULFILLED" to Color(0xFF10B981)
@@ -974,10 +983,8 @@ private fun RequestShowcaseCard(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                try {
-                                    val normalized = if (refLink.startsWith("http")) refLink else "https://$refLink"
-                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(normalized)))
-                                } catch (_: Exception) {}
+                                val normalized = if (refLink.startsWith("http")) refLink else "https://$refLink"
+                                inAppBrowserUrl = normalized
                             }
                     ) {
                         Row(

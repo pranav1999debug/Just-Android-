@@ -5,10 +5,13 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import coil.request.CachePolicy
 import com.example.justfan.data.notification.OneSignalManager
-import com.onesignal.OneSignal
-import com.onesignal.debug.LogLevel
+import com.example.justfan.data.remote.ApiKeyPoolManager
+import com.example.justfan.util.MediaCacheManager
+import okhttp3.Cache
 import okhttp3.OkHttpClient
+import java.io.File
 import java.util.concurrent.TimeUnit
 
 class JustFanApp : Application(), ImageLoaderFactory {
@@ -20,19 +23,27 @@ class JustFanApp : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
 
+        // Initialize Multi-API Key Failover Pool Manager
+        ApiKeyPoolManager.initialize(this)
+
+        // Initialize Media3 Video Disk Cache (350 MB)
+        MediaCacheManager.getVideoCache(this)
+
         // Initialize OneSignal SDK v5, notification channels, and listeners once via OneSignalManager
         OneSignalManager.initialize(this)
     }
 
     override fun newImageLoader(): ImageLoader {
+        val httpCacheDir = File(cacheDir, "okhttp_image_network_cache")
         val okHttpClient = OkHttpClient.Builder()
+            .cache(Cache(httpCacheDir, 120L * 1024 * 1024)) // 120 MB HTTP cache
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .addInterceptor { chain ->
                 val request = chain.request().newBuilder()
                     .header(
                         "User-Agent",
-                        "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124.0 Mobile Safari/537.36"
+                        "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0.0.0 Mobile Safari/537.36"
                     )
                     .header("Referer", "https://imgchest.com/")
                     .build()
@@ -42,19 +53,23 @@ class JustFanApp : Application(), ImageLoaderFactory {
 
         return ImageLoader.Builder(this)
             .okHttpClient(okHttpClient)
+            .memoryCachePolicy(CachePolicy.ENABLED)
+            .diskCachePolicy(CachePolicy.ENABLED)
+            .networkCachePolicy(CachePolicy.ENABLED)
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(0.25)
+                    .maxSizePercent(0.30) // 30% RAM cache for instant image display
+                    .strongReferencesEnabled(true)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
                     .directory(cacheDir.resolve("image_cache"))
-                    .maxSizePercent(0.05)
+                    .maxSizeBytes(250L * 1024 * 1024) // 250 MB disk cache for offline/instant reload
                     .build()
             }
             .respectCacheHeaders(false)
-            .crossfade(true)
+            .crossfade(150)
             .build()
     }
 }

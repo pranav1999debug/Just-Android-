@@ -45,14 +45,22 @@ import com.example.justfan.data.model.PostEntity
 import com.example.justfan.data.notification.OneSignalManager
 import com.example.justfan.data.remote.VersionGateManager
 import com.example.justfan.data.remote.VersionGateState
+import androidx.compose.material.icons.filled.SupportAgent
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.ui.platform.LocalContext
+import coil.imageLoader
+import com.example.justfan.ui.components.AdBannerSection
 import com.example.justfan.ui.components.AuthDialog
 import com.example.justfan.ui.components.BiometricSetupDialog
 import com.example.justfan.ui.components.MoreBottomSheet
 import com.example.justfan.ui.components.StartupSecurityGate
+import com.example.justfan.ui.components.SupportChatDialog
 import com.example.justfan.ui.components.TopHeader
 import com.example.justfan.ui.components.UpdateAvailableBanner
 import com.example.justfan.ui.components.UpdateRequiredScreen
 import com.example.justfan.ui.components.VersionGateCheckingScreen
+import com.example.justfan.util.MediaCacheManager
+import com.example.justfan.util.UsernameMasker
 import kotlinx.coroutines.launch
 import com.example.justfan.ui.screens.AdminScreen
 import com.example.justfan.ui.screens.CategoriesScreen
@@ -98,6 +106,8 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
     val deviceBiometricInfo by viewModel.deviceBiometricInfo.collectAsState()
     val showBiometricPromptAfterLogin by viewModel.showBiometricPromptAfterLogin.collectAsState()
     val pendingDeepLinkPostId by viewModel.pendingDeepLinkPostId.collectAsState()
+    val supportMessages by viewModel.supportMessages.collectAsState()
+    val context = LocalContext.current
 
     val favoriteIds = remember(favorites) { favorites.map { it.postId }.toSet() }
 
@@ -106,6 +116,7 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
 
     var showAuthDialog by remember { mutableStateOf(false) }
     var showMoreSheet by remember { mutableStateOf(false) }
+    var showSupportChatDialog by remember { mutableStateOf(false) }
     var globalSearchQuery by remember { mutableStateOf("") }
     var requestIdeaPreFill by remember { mutableStateOf("") }
     var isAppUnlocked by rememberSaveable { mutableStateOf(false) }
@@ -144,6 +155,19 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
 
     val livePushEvents by OneSignalManager.liveEvents.collectAsState()
     val pendingTargetScreen by OneSignalManager.pendingTargetScreen.collectAsState()
+    val pendingPushPostId by OneSignalManager.pendingTargetPostId.collectAsState()
+
+    // Background disk-cache pre-warming for images & initial video chunks so feed/discover load fast
+    LaunchedEffect(posts.size) {
+        if (posts.isNotEmpty()) {
+            MediaCacheManager.prefetchPostsMedia(
+                context = context,
+                imageLoader = context.imageLoader,
+                posts = posts,
+                maxPostsToPrefetch = 18
+            )
+        }
+    }
 
     // Request Android 13+ POST_NOTIFICATIONS permission automatically inside a coroutine
     // right after sign-in or app unlock, and associate the signed-in user with OneSignal v5.
@@ -179,11 +203,12 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
         }
         requests.take(15).forEach { req ->
             val isPayment = req.message.startsWith("[PAYMENT_PROOF]")
+            val maskedReqUser = UsernameMasker.maskUsername(req.name.orEmpty().ifBlank { req.email.orEmpty() })
             list.add(
                 ActivityEntity(
                     id = "req_${req.id}",
                     type = if (isPayment) "new_payment" else if (req.status.equals("fulfilled", true) || req.status.equals("delivered", true)) "request_delivered" else "new_request",
-                    title = if (isPayment) "💎 Membership Payment Proof (${req.name})" else "📩 Creator Request (${req.name})",
+                    title = if (isPayment) "💎 Membership Payment Proof ($maskedReqUser)" else "📩 Creator Request ($maskedReqUser)",
                     body = req.message.removePrefix("[PAYMENT_PROOF]").trim(),
                     createdAt = req.createdAt
                 )
@@ -227,15 +252,16 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
             when (target.lowercase()) {
                 "requests", "request" -> navigateTo(AppScreen.Requests)
                 "admin" -> if (isOwnerOrAdmin) navigateTo(AppScreen.Admin) else navigateTo(AppScreen.Requests)
+                "support", "chat" -> showSupportChatDialog = true
                 "home", "feed" -> navigateRoot(AppScreen.Feed)
             }
             OneSignalManager.consumePendingTargetScreen()
         }
     }
 
-    // Navigate directly to PostDetailScreen when a shared link https://onlyforjustfans.netlify.app/post/<postId> is opened
-    LaunchedEffect(pendingDeepLinkPostId, posts, isVersionGateResolved, isStartupGateVisible) {
-        val slug = pendingDeepLinkPostId
+    // Navigate directly to PostDetailScreen when a push notification or shared link https://onlyforjustfans.netlify.app/post/<postId> is clicked
+    LaunchedEffect(pendingDeepLinkPostId, pendingPushPostId, posts, isVersionGateResolved, isStartupGateVisible) {
+        val slug = pendingDeepLinkPostId ?: pendingPushPostId
         if (isVersionGateResolved && !isStartupGateVisible && !slug.isNullOrBlank() && posts.isNotEmpty()) {
             val matchedPost = posts.find {
                 it.id.equals(slug, ignoreCase = true) ||
@@ -245,6 +271,7 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
                 viewModel.recordPostClick(matchedPost.id)
                 navigateTo(AppScreen.PostDetail(matchedPost))
                 viewModel.consumePendingDeepLinkPostId()
+                OneSignalManager.consumePendingTargetPostId()
             }
         }
     }
@@ -376,9 +403,35 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
                             )
                         }
                     }
+                },
+                floatingActionButton = {
+                    if (currentScreen !is AppScreen.PostDetail && currentScreen !is AppScreen.Admin) {
+                        FloatingActionButton(
+                            onClick = { showSupportChatDialog = true },
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.testTag("fab_support_chat")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.SupportAgent,
+                                contentDescription = "Direct Admin Support Chat"
+                            )
+                        }
+                    }
                 }
             ) { innerPadding ->
-                Box(modifier = Modifier.padding(innerPadding)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(innerPadding)
+                ) {
+                    if (currentScreen !is AppScreen.PostDetail) {
+                        AdBannerSection(
+                            bannerHeight = 82.dp,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                        )
+                    }
+                    Box(modifier = Modifier.weight(1f)) {
                     when (val scr = currentScreen) {
                         is AppScreen.Feed -> HomeScreen(
                             posts = posts,
@@ -493,6 +546,17 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
                                     users = users,
                                     requests = requests,
                                     posts = posts,
+                                    supportMessages = supportMessages,
+                                    onSendAdminSupportReply = { threadUserId, replyText ->
+                                        viewModel.sendSupportMessage(
+                                            messageText = replyText,
+                                            targetThreadUserId = threadUserId,
+                                            isFromAdmin = true
+                                        )
+                                    },
+                                    onRefreshSupportMessages = {
+                                        viewModel.refreshSupportMessages()
+                                    },
                                     onUpdateUserTier = { idOrEmail, tier, emailHint, onDone ->
                                         viewModel.updateUserTier(idOrEmail, tier, emailHint, onDone)
                                     },
@@ -600,9 +664,14 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
                                 },
                                 onDownloadClick = { postId, _ ->
                                     viewModel.recordDownloadClick(postId)
+                                },
+                                onHashtagClick = { hashtagKeyword ->
+                                    globalSearchQuery = hashtagKeyword
+                                    navigateRoot(AppScreen.Feed)
                                 }
                             )
                         }
+                    }
                     }
                 }
             }
@@ -640,7 +709,27 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
                         showMoreSheet = false
                         navigateTo(AppScreen.Themes)
                     },
+                    onSupportClick = {
+                        showMoreSheet = false
+                        showSupportChatDialog = true
+                    },
                     isAdmin = isOwnerOrAdmin
+                )
+            }
+
+            if (showSupportChatDialog) {
+                SupportChatDialog(
+                    userProfile = userProfile,
+                    anonHandle = viewModel.anonCommentUserId,
+                    messages = supportMessages,
+                    onSendMessage = { msgText ->
+                        viewModel.sendSupportMessage(
+                            messageText = msgText,
+                            isFromAdmin = false
+                        )
+                    },
+                    onRefresh = { viewModel.refreshSupportMessages() },
+                    onDismiss = { showSupportChatDialog = false }
                 )
             }
 

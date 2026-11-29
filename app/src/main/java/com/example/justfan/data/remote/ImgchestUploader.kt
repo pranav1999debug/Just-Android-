@@ -45,28 +45,53 @@ object ImgchestUploader {
         }
 
         try {
-            var apiKey = SecretsStore.get("imgchest_api_key")
-            var attempts = 0
-            while (attempts < 2) {
-                attempts++
+            val candidateKeys = ApiKeyPoolManager.getOrderedCandidateKeys(ApiServiceType.IMGCHEST)
+                .ifEmpty {
+                    listOfNotNull(SecretsStore.getOrNull("imgchest_api_key"))
+                }
+
+            if (candidateKeys.isEmpty()) {
+                return@withContext Result.failure(IllegalStateException("No Imgchest API key configured in API Key Pool or app_secrets"))
+            }
+
+            var lastError: Throwable? = null
+            for (apiKey in candidateKeys) {
                 val uploadAttempt = runCatching {
                     executeBatchUpload(context, uris, title, apiKey)
                 }
 
                 if (uploadAttempt.isSuccess) {
+                    ApiKeyPoolManager.recordSuccess(ApiServiceType.IMGCHEST, apiKey)
                     return@withContext uploadAttempt
                 }
 
                 val ex = uploadAttempt.exceptionOrNull()
-                if (ex is HostAuthException && attempts < 2) {
-                    Log.w(TAG, "Imgchest returned 401/403, clearing secret cache and retrying...")
-                    SecretsStore.clearCache()
-                    apiKey = SecretsStore.get("imgchest_api_key", forceReload = true)
-                    continue
-                }
-                return@withContext uploadAttempt
+                lastError = ex
+                val code = if (ex is HostAuthException) 401 else if (ex?.message?.contains("429") == true) 429 else 500
+                ApiKeyPoolManager.reportFailureAndRotate(
+                    service = ApiServiceType.IMGCHEST,
+                    failedKey = apiKey,
+                    httpCode = code,
+                    errorReason = ex?.message ?: "Imgchest upload error"
+                )
+                Log.w(TAG, "Imgchest key failed (${ex?.message}), rotating to next backup key in pool...")
             }
-            Result.failure(Exception("Imgchest upload failed after auth retry"))
+
+            // One final reload from SecretsStore if all keys failed
+            SecretsStore.clearCache()
+            val reloadedKey = SecretsStore.getOrNull("imgchest_api_key", forceReload = true)
+            if (!reloadedKey.isNullOrBlank() && reloadedKey !in candidateKeys) {
+                ApiKeyPoolManager.addApiKey(ApiServiceType.IMGCHEST, reloadedKey, "Reloaded Supabase Key")
+                val retryRes = runCatching {
+                    executeBatchUpload(context, uris, title, reloadedKey)
+                }
+                if (retryRes.isSuccess) {
+                    ApiKeyPoolManager.recordSuccess(ApiServiceType.IMGCHEST, reloadedKey)
+                    return@withContext retryRes
+                }
+            }
+
+            Result.failure(lastError ?: Exception("Imgchest upload failed across all configured API keys"))
         } catch (e: Exception) {
             Log.e(TAG, "uploadImagesDirect failed", e)
             Result.failure(e)

@@ -42,6 +42,7 @@ import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.example.justfan.data.model.CommentEntity
 import com.example.justfan.data.model.PostEntity
+import com.example.justfan.ui.components.AdBannerSection
 import com.example.justfan.ui.components.InAppBrowserDialog
 import com.example.justfan.ui.components.InlineVideoPreview
 import com.example.justfan.ui.components.PostEditorDialog
@@ -50,6 +51,7 @@ import com.example.justfan.ui.components.isVideoMediaUrl
 import com.example.justfan.ui.theme.DangerRed
 import com.example.justfan.ui.theme.GoldAccent
 import com.example.justfan.ui.theme.ThemeEmerald
+import com.example.justfan.util.RichPostShareHelper
 import kotlinx.coroutines.launch
 
 private fun postVideoUrl(post: PostEntity): String? = (
@@ -78,11 +80,14 @@ fun PostDetailScreen(
     onUpdatePost: (PostEntity, (Boolean) -> Unit) -> Unit = { _, _ -> },
     onDeletePost: (String, (Boolean) -> Unit) -> Unit = { _, _ -> },
     onShare: () -> Unit = {},
+    onHashtagClick: (String) -> Unit = {},
     onDownloadClick: (String, String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     BackHandler { onBack() }
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    var isSharingPost by remember { mutableStateOf(false) }
 
     if (post == null) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -158,8 +163,7 @@ fun PostDetailScreen(
     }
 
     val shareDeepLinkUrl = remember(post.id) {
-        val shortId = post.id.take(8).lowercase()
-        "https://onlyforjustfans.netlify.app/post/$shortId"
+        RichPostShareHelper.buildCompletePostShareUrl(post)
     }
 
     Scaffold(
@@ -209,20 +213,30 @@ fun PostDetailScreen(
                     }
                     IconButton(
                         onClick = {
-                            onShare()
-                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_SUBJECT, post.title)
-                                putExtra(
-                                    Intent.EXTRA_TEXT,
-                                    "Check out ${post.title} on JUSTFAN: $shareDeepLinkUrl"
-                                )
+                            if (!isSharingPost) {
+                                onShare()
+                                coroutineScope.launch {
+                                    isSharingPost = true
+                                    try {
+                                        RichPostShareHelper.sharePostWithMedia(context, post)
+                                    } finally {
+                                        isSharingPost = false
+                                    }
+                                }
                             }
-                            context.startActivity(Intent.createChooser(shareIntent, "Share Gallery"))
                         },
+                        enabled = !isSharingPost,
                         modifier = Modifier.testTag("detail_share_button")
                     ) {
-                        Icon(imageVector = Icons.Default.Share, contentDescription = "Share")
+                        if (isSharingPost) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        } else {
+                            Icon(imageVector = Icons.Default.Share, contentDescription = "Share")
+                        }
                     }
                 }
             )
@@ -434,22 +448,34 @@ fun PostDetailScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         post.tags.forEach { tag ->
-                            val cleanTag = tag.trim().removePrefix("#")
+                            val cleanTag = tag.trim().removePrefix("#").trim()
                             if (cleanTag.isNotBlank()) {
                                 Surface(
                                     color = MaterialTheme.colorScheme.primaryContainer,
-                                    shape = RoundedCornerShape(6.dp)
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                                    ),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { onHashtagClick(cleanTag) }
+                                        .testTag("hashtag_chip_$cleanTag")
                                 ) {
-                                    Text(
-                                        text = "#$cleanTag",
-                                        color = MaterialTheme.colorScheme.primary,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                    ) {
+                                        Text(
+                                            text = "#$cleanTag",
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -527,6 +553,11 @@ fun PostDetailScreen(
                         }
                     }
                 }
+            }
+
+            // Advertisement Section on Content Page
+            item {
+                AdBannerSection()
             }
 
             // 3 Download Action Buttons (Opens inside In-App Browser by default)
@@ -726,12 +757,13 @@ fun PostDetailScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             if (currentAuthorName.isNotBlank()) {
+                                val maskedSelf = com.example.justfan.util.UsernameMasker.maskUsername(currentAuthorName)
                                 Surface(
                                     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
                                     shape = RoundedCornerShape(50)
                                 ) {
                                     Text(
-                                        text = "ID: $currentAuthorName",
+                                        text = "ID: $maskedSelf",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.primary,
@@ -743,6 +775,7 @@ fun PostDetailScreen(
                         Spacer(modifier = Modifier.height(10.dp))
 
                         if (comments.isEmpty()) {
+                            val maskedSelf = com.example.justfan.util.UsernameMasker.maskUsername(currentAuthorName)
                             Surface(
                                 color = MaterialTheme.colorScheme.surface.copy(alpha = 0.6f),
                                 shape = RoundedCornerShape(8.dp),
@@ -752,7 +785,7 @@ fun PostDetailScreen(
                             ) {
                                 Text(
                                     text = if (currentAuthorName.isNotBlank()) {
-                                        "No comments yet — be the first to comment as $currentAuthorName!"
+                                        "No comments yet — be the first to comment as $maskedSelf!"
                                     } else {
                                         "No comments yet — be the first to share your thoughts!"
                                     },
@@ -767,9 +800,10 @@ fun PostDetailScreen(
                                     (currentUserId.isNotBlank() && comment.userId == currentUserId) ||
                                     (currentAuthorName.isNotBlank() && comment.authorName == currentAuthorName) ||
                                     (currentDeviceId.isNotBlank() && comment.deviceId == currentDeviceId)
-                                val displayHandle = comment.authorName.ifBlank {
+                                val rawHandle = comment.authorName.ifBlank {
                                     comment.userId.ifBlank { "anon_fan" }
                                 }
+                                val displayHandle = com.example.justfan.util.UsernameMasker.maskUsername(rawHandle)
                                 val timeAgoText = remember(comment.createdAt) {
                                     val diffSec = ((System.currentTimeMillis() - comment.createdAt) / 1000L).coerceAtLeast(0L)
                                     when {
@@ -824,19 +858,40 @@ fun PostDetailScreen(
                                                 color = MaterialTheme.colorScheme.onSurface
                                             )
                                         }
-                                        if (canDelete) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
                                             IconButton(
-                                                onClick = { onDeleteComment(comment.id) },
+                                                onClick = {
+                                                    copyToClipboard(
+                                                        context,
+                                                        comment.content,
+                                                        "Comment copied to clipboard"
+                                                    )
+                                                },
                                                 modifier = Modifier
                                                     .size(32.dp)
-                                                    .testTag("delete_comment_${comment.id}")
+                                                    .testTag("copy_comment_${comment.id}")
                                             ) {
                                                 Icon(
-                                                    imageVector = Icons.Default.Delete,
-                                                    contentDescription = "Delete comment",
-                                                    tint = DangerRed,
-                                                    modifier = Modifier.size(16.dp)
+                                                    imageVector = Icons.Default.ContentCopy,
+                                                    contentDescription = "Copy comment",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(15.dp)
                                                 )
+                                            }
+                                            if (canDelete) {
+                                                IconButton(
+                                                    onClick = { onDeleteComment(comment.id) },
+                                                    modifier = Modifier
+                                                        .size(32.dp)
+                                                        .testTag("delete_comment_${comment.id}")
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Delete,
+                                                        contentDescription = "Delete comment",
+                                                        tint = DangerRed,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
                                             }
                                         }
                                     }

@@ -31,6 +31,11 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun handleIntent(intent: Intent?) {
+        val targetPostId = intent?.getStringExtra("post_id")?.trim()
+        if (!targetPostId.isNullOrBlank()) {
+            viewModel.setPendingDeepLinkPostId(targetPostId)
+            com.example.justfan.data.notification.OneSignalManager.setPendingTargetPostId(targetPostId)
+        }
         val targetScreen = intent?.getStringExtra("target_screen")
         if (!targetScreen.isNullOrBlank()) {
             com.example.justfan.data.notification.OneSignalManager.setPendingTargetScreen(targetScreen)

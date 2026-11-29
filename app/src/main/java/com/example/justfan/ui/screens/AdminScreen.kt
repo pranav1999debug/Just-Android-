@@ -112,6 +112,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import com.example.justfan.data.remote.SupabaseClient
 import com.example.justfan.ui.components.InAppBrowserDialog
 
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.SupportAgent
+import androidx.compose.material3.ScrollableTabRow
+import com.example.justfan.ui.components.AdminApiKeyPoolTab
+import com.example.justfan.ui.components.AdminSupportChatTab
+
 private fun resolvePaymentProofUrl(req: RequestEntity): String? {
     val candidates = listOfNotNull(
         req.imageUrl?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", true) },
@@ -135,6 +141,9 @@ fun AdminScreen(
     users: List<UserEntity>,
     requests: List<RequestEntity>,
     posts: List<PostEntity> = emptyList(),
+    supportMessages: List<SupabaseClient.SupportMessage> = emptyList(),
+    onSendAdminSupportReply: (threadUserId: String, replyText: String) -> Unit = { _, _ -> },
+    onRefreshSupportMessages: () -> Unit = {},
     onUpdateUserTier: (userIdOrEmail: String, newTier: String, emailHint: String?, onDone: (Boolean, String?) -> Unit) -> Unit,
     onUpdateRequestStatus: (id: String, status: String, link: String?, reason: String?, onDone: (Boolean) -> Unit) -> Unit,
     onDeleteRequest: (id: String) -> Unit,
@@ -153,6 +162,9 @@ fun AdminScreen(
     val paymentProofs = remember(requests) {
         requests.filter { it.message.startsWith("[PAYMENT_PROOF]") }
     }
+    val supportThreadCount = remember(supportMessages) {
+        supportMessages.map { it.threadUserId }.distinct().size
+    }
 
     if (!inAppBrowserUrl.isNullOrBlank()) {
         InAppBrowserDialog(
@@ -163,7 +175,10 @@ fun AdminScreen(
     }
 
     Column(modifier = modifier.fillMaxSize()) {
-        TabRow(selectedTabIndex = selectedTab) {
+        ScrollableTabRow(
+            selectedTabIndex = selectedTab,
+            edgePadding = 8.dp
+        ) {
             Tab(
                 selected = selectedTab == 0,
                 onClick = { selectedTab = 0 },
@@ -187,6 +202,18 @@ fun AdminScreen(
                 onClick = { selectedTab = 3 },
                 text = { Text("Posts CRUD", fontSize = 11.sp) },
                 icon = { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp)) }
+            )
+            Tab(
+                selected = selectedTab == 4,
+                onClick = { selectedTab = 4 },
+                text = { Text("Support ($supportThreadCount)", fontSize = 11.sp) },
+                icon = { Icon(Icons.Default.SupportAgent, contentDescription = null, modifier = Modifier.size(16.dp)) }
+            )
+            Tab(
+                selected = selectedTab == 5,
+                onClick = { selectedTab = 5 },
+                text = { Text("API Pool (7)", fontSize = 11.sp) },
+                icon = { Icon(Icons.Default.Key, contentDescription = null, modifier = Modifier.size(16.dp)) }
             )
         }
 
@@ -335,6 +362,29 @@ fun AdminScreen(
                     }
                 }
             )
+            4 -> LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(12.dp)
+            ) {
+                item {
+                    AdminSupportChatTab(
+                        messages = supportMessages,
+                        onSendAdminReply = { threadId, reply ->
+                            onSendAdminSupportReply(threadId, reply)
+                            notificationFeedback = "Sent direct support reply & push notification! ✓"
+                        },
+                        onRefresh = onRefreshSupportMessages
+                    )
+                }
+            }
+            5 -> LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(12.dp)
+            ) {
+                item {
+                    AdminApiKeyPoolTab()
+                }
+            }
         }
     }
 }

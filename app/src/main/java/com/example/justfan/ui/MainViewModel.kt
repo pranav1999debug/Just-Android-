@@ -58,6 +58,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val isRefreshing: StateFlow<Boolean> = repository.isRefreshing
     val deviceBiometricInfo: StateFlow<DeviceBiometricInfo> = repository.deviceBiometricInfo
     val showBiometricPromptAfterLogin: StateFlow<Boolean> = repository.showBiometricPromptAfterLogin
+    val supportMessages: StateFlow<List<com.example.justfan.data.remote.SupabaseClient.SupportMessage>> = repository.supportMessages
+
+    fun refreshSupportMessages() {
+        viewModelScope.launch {
+            repository.refreshSupportMessages()
+        }
+    }
+
+    fun sendSupportMessage(
+        messageText: String,
+        targetThreadUserId: String? = null,
+        isFromAdmin: Boolean = false,
+        onResult: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            val res = repository.sendSupportMessage(messageText, targetThreadUserId, isFromAdmin)
+            onResult(res.isSuccess)
+        }
+    }
 
     fun completeBiometricDeviceSetup(info: DeviceBiometricInfo) {
         repository.completeBiometricDeviceSetup(info)

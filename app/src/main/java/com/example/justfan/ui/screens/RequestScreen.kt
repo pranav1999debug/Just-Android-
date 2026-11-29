@@ -935,9 +935,12 @@ private fun RequestShowcaseCard(
                     }
                 }
 
-                // Bottom-left requester name
+                // Bottom-left requester name (masked for privacy)
+                val maskedRequester = com.example.justfan.util.UsernameMasker.maskUsername(
+                    request.name.orEmpty().ifBlank { request.email }
+                )
                 Text(
-                    text = "By ${request.name.orEmpty().ifBlank { "Fan" }}",
+                    text = "By $maskedRequester",
                     color = Color.White.copy(alpha = 0.92f),
                     fontSize = 10.sp,
                     fontWeight = FontWeight.SemiBold,

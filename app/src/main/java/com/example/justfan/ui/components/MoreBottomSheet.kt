@@ -28,6 +28,7 @@ fun MoreBottomSheet(
     onActivityClick: () -> Unit,
     onAdminClick: () -> Unit = {},
     onSettingsClick: () -> Unit,
+    onSupportClick: () -> Unit = {},
     onUploadGalleryClick: () -> Unit = {},
     isAdmin: Boolean = false,
     modifier: Modifier = Modifier
@@ -117,7 +118,15 @@ fun MoreBottomSheet(
                 onClick = onActivityClick
             )
 
-            // 6. Settings
+            // 6. Direct Admin Support Chat
+            MoreMenuItem(
+                icon = Icons.Default.SupportAgent,
+                title = "Direct Admin Support",
+                testTag = "more_item_support",
+                onClick = onSupportClick
+            )
+
+            // 7. Settings
             MoreMenuItem(
                 icon = Icons.Default.Settings,
                 title = "Settings",

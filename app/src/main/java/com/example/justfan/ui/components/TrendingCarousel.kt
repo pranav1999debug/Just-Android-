@@ -417,7 +417,7 @@ fun SuccessfulRequestUploadsSection(
                                     )
                                 }
                                 Text(
-                                    text = req.name ?: "Fan Request",
+                                    text = com.example.justfan.util.UsernameMasker.maskUsername(req.name ?: "Fan"),
                                     color = Color.LightGray,
                                     fontSize = 10.sp,
                                     maxLines = 1,

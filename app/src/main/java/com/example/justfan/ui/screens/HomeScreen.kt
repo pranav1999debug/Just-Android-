@@ -59,6 +59,12 @@ fun HomeScreen(
     var selectedFilter by remember { mutableStateOf("All") }
     var inAppBrowserTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
 
+    androidx.compose.runtime.LaunchedEffect(externalSearchQuery) {
+        if (externalSearchQuery.isNotBlank()) {
+            selectedFilter = "All"
+        }
+    }
+
     inAppBrowserTarget?.let { (url, title) ->
         InAppBrowserDialog(
             initialUrl = url,
@@ -68,12 +74,13 @@ fun HomeScreen(
     }
 
     val filteredPosts = remember(posts, searchQuery, selectedFilter) {
+        val cleanQuery = searchQuery.trim().removePrefix("#").trim()
         posts.filter { post ->
-            val matchesSearch = searchQuery.isBlank() ||
-                    post.title.contains(searchQuery, ignoreCase = true) ||
-                    post.description.contains(searchQuery, ignoreCase = true) ||
-                    post.author.contains(searchQuery, ignoreCase = true) ||
-                    post.tags.any { it.contains(searchQuery, ignoreCase = true) }
+            val matchesSearch = cleanQuery.isBlank() ||
+                    post.title.contains(cleanQuery, ignoreCase = true) ||
+                    post.description.contains(cleanQuery, ignoreCase = true) ||
+                    post.author.contains(cleanQuery, ignoreCase = true) ||
+                    post.tags.any { it.removePrefix("#").contains(cleanQuery, ignoreCase = true) }
 
             val matchesFilter = when (selectedFilter) {
                 "Free" -> post.isFree

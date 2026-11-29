@@ -136,7 +136,7 @@ fun GalleryScreen(
 
                                 Column(modifier = Modifier.padding(10.dp)) {
                                     Text(
-                                        text = req.name ?: "Fan Request",
+                                        text = "By ${com.example.justfan.util.UsernameMasker.maskUsername(req.name ?: "Fan")}",
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold,
                                         maxLines = 1

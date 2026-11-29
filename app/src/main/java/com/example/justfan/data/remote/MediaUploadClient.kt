@@ -491,28 +491,46 @@ object MediaUploadClient {
         uri: Uri
     ): Result<String> = withContext(Dispatchers.IO) {
         try {
-            var userhash = SecretsStore.get("catbox_userhash")
-            var attempts = 0
-            while (attempts < 2) {
-                attempts++
+            val candidateHashes = ApiKeyPoolManager.getOrderedCandidateKeys(ApiServiceType.CATBOX)
+                .ifEmpty {
+                    listOfNotNull(SecretsStore.getOrNull("catbox_userhash")).ifEmpty { listOf("") }
+                }
+
+            var lastResult: Result<String>? = null
+            for (userhash in candidateHashes) {
                 val res = runCatching {
                     uploadVideoToCatboxInternal(context, uri, userhash)
                 }
 
                 if (res.isSuccess) {
+                    if (userhash.isNotBlank()) {
+                        ApiKeyPoolManager.recordSuccess(ApiServiceType.CATBOX, userhash)
+                    }
                     return@withContext res
                 }
 
+                lastResult = res
                 val ex = res.exceptionOrNull()
-                if (ex is HostAuthException && attempts < 2) {
-                    Log.w(TAG, "Catbox returned 401/403, clearing secret cache and retrying...")
-                    SecretsStore.clearCache()
-                    userhash = SecretsStore.get("catbox_userhash", forceReload = true)
-                    continue
+                if (userhash.isNotBlank()) {
+                    val code = if (ex is HostAuthException) 401 else 500
+                    ApiKeyPoolManager.reportFailureAndRotate(
+                        service = ApiServiceType.CATBOX,
+                        failedKey = userhash,
+                        httpCode = code,
+                        errorReason = ex?.message ?: "Catbox upload error"
+                    )
                 }
-                return@withContext res
             }
-            Result.failure(Exception("Catbox upload failed after retry"))
+
+            // Anonymous Catbox upload fallback if all userhashes failed
+            if (candidateHashes.none { it.isBlank() }) {
+                val anonRes = runCatching {
+                    uploadVideoToCatboxInternal(context, uri, "")
+                }
+                if (anonRes.isSuccess) return@withContext anonRes
+            }
+
+            lastResult ?: Result.failure(Exception("Catbox upload failed across all configured keys"))
         } catch (e: Exception) {
             Log.e(TAG, "uploadVideoToCatbox failed", e)
             Result.failure(e)

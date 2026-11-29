@@ -78,6 +78,9 @@ class JustFanRepository(private val context: Context) {
     private val _showBiometricPromptAfterLogin = MutableStateFlow(false)
     val showBiometricPromptAfterLogin: StateFlow<Boolean> = _showBiometricPromptAfterLogin.asStateFlow()
 
+    private val _supportMessages = MutableStateFlow<List<SupabaseClient.SupportMessage>>(emptyList())
+    val supportMessages: StateFlow<List<SupabaseClient.SupportMessage>> = _supportMessages.asStateFlow()
+
     private val validThemeVariants = setOf("cyan", "purple", "crimson", "emerald", "gold", "rose")
 
     init {
@@ -430,12 +433,13 @@ class JustFanRepository(private val context: Context) {
                     }
                 }
 
-                // Task E: Sync Community Comments
+                // Task E: Sync Community Comments & Direct Support Chat
                 launch {
                     try {
                         refreshComments()
+                        refreshSupportMessages()
                     } catch (e: Exception) {
-                        Log.w("JustFanRepository", "Comments sync warning", e)
+                        Log.w("JustFanRepository", "Comments/Support sync warning", e)
                     }
                 }
             }
@@ -930,13 +934,22 @@ class JustFanRepository(private val context: Context) {
         link: String?,
         reason: String? = null
     ): Result<Boolean> {
+        val targetReq = requestDao.getAllRequestsList().find { it.id == id }
         requestDao.updateStatus(id, status, link, reason)
         val token = ensureValidAccessToken(_userProfile.value)
-        return if (status == "rejected" && !reason.isNullOrBlank()) {
+        val res = if (status == "rejected" && !reason.isNullOrBlank()) {
             SupabaseClient.rejectRequestInSupabase(id, reason, token)
         } else {
             SupabaseClient.updateRequestStatusInSupabase(id, status, link, token)
         }
+        OneSignalManager.triggerRequestStatusUpdatedNotification(
+            requestId = id,
+            status = status,
+            requesterName = targetReq?.name ?: targetReq?.email ?: "Fan",
+            downloadLink = link,
+            context = context
+        )
+        return res
     }
 
     suspend fun deleteRequest(id: String): Result<Boolean> {
@@ -1016,6 +1029,17 @@ class JustFanRepository(private val context: Context) {
         // Sync to remote Supabase in background / current coroutine
         val token = if (isSignedInMember) ensureValidAccessToken(current) else null
         SupabaseClient.insertComment(comment, token)
+
+        // Fire global push notification with post_id so clicking the push opens this post's content page
+        val matchedPost = postDao.getAllPostsList().find { it.id == postId }
+        OneSignalManager.triggerNewCommentNotification(
+            postId = postId,
+            postTitle = matchedPost?.title ?: "Community Post",
+            authorName = resolvedAuthorName,
+            commentContent = trimmed,
+            postImageUrl = matchedPost?.imageUrl,
+            context = context
+        )
         return Result.success(comment)
     }
 
@@ -1028,6 +1052,69 @@ class JustFanRepository(private val context: Context) {
             null
         }
         return SupabaseClient.deleteComment(commentId, postId, token)
+    }
+
+    suspend fun refreshSupportMessages(): List<SupabaseClient.SupportMessage> {
+        val current = _userProfile.value
+        val isAdmin = isCurrentUserAdmin()
+        val filterThreadId = if (isAdmin) null else {
+            if (current.isSignedIn && current.id != "guest_user") current.id else anonCommentUserId
+        }
+        val res = SupabaseClient.fetchSupportMessagesFromSupabase(filterThreadId)
+        if (res.isSuccess) {
+            val remoteList = res.getOrNull().orEmpty()
+            _supportMessages.value = remoteList
+            return remoteList
+        }
+        return _supportMessages.value
+    }
+
+    suspend fun sendSupportMessage(
+        messageText: String,
+        targetThreadUserId: String? = null,
+        isFromAdmin: Boolean = false
+    ): Result<SupabaseClient.SupportMessage> {
+        val trimmed = messageText.trim()
+        if (trimmed.isBlank()) {
+            return Result.failure(IllegalArgumentException("Message cannot be empty"))
+        }
+        val current = _userProfile.value
+        val effectiveFromAdmin = isFromAdmin && isCurrentUserAdmin()
+        val myThreadId = if (current.isSignedIn && current.id != "guest_user") current.id else anonCommentUserId
+        val threadId = if (effectiveFromAdmin && !targetThreadUserId.isNullOrBlank()) {
+            targetThreadUserId.trim()
+        } else {
+            myThreadId
+        }
+        val senderName = if (effectiveFromAdmin) {
+            "Admin Support"
+        } else if (current.isSignedIn && current.id != "guest_user") {
+            current.username.ifBlank { current.email.substringBefore("@").ifBlank { anonCommentUserId } }
+        } else {
+            anonCommentUserId
+        }
+
+        val msg = SupabaseClient.SupportMessage(
+            id = UUID.randomUUID().toString(),
+            threadUserId = threadId,
+            userEmail = current.email,
+            senderName = senderName,
+            message = trimmed,
+            isFromAdmin = effectiveFromAdmin,
+            createdAt = System.currentTimeMillis()
+        )
+        _supportMessages.value = (_supportMessages.value + msg).sortedBy { it.createdAt }
+
+        val token = if (current.isSignedIn && current.id != "guest_user") ensureValidAccessToken(current) else null
+        SupabaseClient.sendSupportMessageToSupabase(msg, token)
+        OneSignalManager.triggerSupportMessageNotification(
+            senderName = senderName,
+            messageText = trimmed,
+            isFromAdmin = effectiveFromAdmin,
+            threadUserId = threadId,
+            context = context
+        )
+        return Result.success(msg)
     }
 
     suspend fun createPost(post: PostEntity): Result<Boolean> {
@@ -1048,7 +1135,9 @@ class JustFanRepository(private val context: Context) {
         }
         postDao.insertPost(post)
         val token = ensureValidAccessToken(_userProfile.value)
-        return SupabaseClient.updatePost(post, token)
+        val res = SupabaseClient.updatePost(post, token)
+        OneSignalManager.triggerPostEditedNotification(post, context)
+        return res
     }
 
     suspend fun deletePost(postId: String): Result<Boolean> {
@@ -1112,6 +1201,11 @@ class JustFanRepository(private val context: Context) {
             _showBiometricPromptAfterLogin.value = true
         } else {
             completeBiometricDeviceSetup(_deviceBiometricInfo.value)
+        }
+        val isFirstJoinOnDevice = !prefs.getBoolean("notified_join_$cleanEmail", false)
+        if (isFirstJoinOnDevice) {
+            prefs.edit().putBoolean("notified_join_$cleanEmail", true).apply()
+            OneSignalManager.triggerNewUserJoinedNotification(cleanEmail, user.tier, context)
         }
         syncUserDataOnLogin(user)
         return user
@@ -1212,6 +1306,11 @@ class JustFanRepository(private val context: Context) {
         )
         _userProfile.value = user
         saveProfileToPrefs(user)
+        val isFirstJoinOnDevice = isSignUp || !prefs.getBoolean("notified_join_$cleanEmail", false)
+        if (isFirstJoinOnDevice) {
+            prefs.edit().putBoolean("notified_join_$cleanEmail", true).apply()
+            OneSignalManager.triggerNewUserJoinedNotification(cleanEmail, user.tier, context)
+        }
         syncUserDataOnLogin(user)
         return Result.success(user)
     }

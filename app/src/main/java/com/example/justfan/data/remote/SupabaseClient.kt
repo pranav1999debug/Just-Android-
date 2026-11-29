@@ -1494,58 +1494,82 @@ object SupabaseClient {
         if (cleanDest.isBlank()) {
             return@withContext Result.failure(IllegalArgumentException("Please enter a Direct Link URL first."))
         }
-        try {
-            val encodedUrl = java.net.URLEncoder.encode(cleanDest, "UTF-8")
-            val cleanAlias = customAlias.trim().replace(" ", "-")
-            val encodedAlias = java.net.URLEncoder.encode(cleanAlias, "UTF-8")
-            val apiUrl = buildString {
-                append("https://teraboxlinks.com/api?api=")
-                append(TERABOXLINKS_API_TOKEN)
-                append("&url=")
-                append(encodedUrl)
-                if (cleanAlias.isNotBlank()) {
-                    append("&alias=")
-                    append(encodedAlias)
-                }
-            }
 
-            val req = Request.Builder()
-                .url(apiUrl)
-                .get()
-                .header("Accept", "application/json, text/plain, */*")
-                .build()
+        val candidateTokens = ApiKeyPoolManager.getOrderedCandidateKeys(ApiServiceType.TERABOX_LINKS)
+            .ifEmpty { listOf(TERABOXLINKS_API_TOKEN) }
+        var lastError: Exception = Exception("Unable to shorten URL")
 
-            okHttpClient.newCall(req).execute().use { resp ->
-                val body = resp.body?.string()?.trim().orEmpty()
-                if (!resp.isSuccessful && body.isBlank()) {
-                    return@withContext Result.failure(Exception("TeraboxLinks HTTP ${resp.code}"))
-                }
-                if (body.startsWith("{")) {
-                    val json = JSONObject(body)
-                    val status = json.optString("status", "").lowercase()
-                    val shortUrl = json.optString(
-                        "shortenedUrl",
-                        json.optString("shorturl", json.optString("url", ""))
-                    ).trim()
-                    if (shortUrl.isNotBlank() && (status == "success" || shortUrl.startsWith("http"))) {
-                        return@withContext Result.success(shortUrl)
+        for (token in candidateTokens) {
+            try {
+                val encodedUrl = java.net.URLEncoder.encode(cleanDest, "UTF-8")
+                val cleanAlias = customAlias.trim().replace(" ", "-")
+                val encodedAlias = java.net.URLEncoder.encode(cleanAlias, "UTF-8")
+                val apiUrl = buildString {
+                    append("https://teraboxlinks.com/api?api=")
+                    append(token.trim())
+                    append("&url=")
+                    append(encodedUrl)
+                    if (cleanAlias.isNotBlank()) {
+                        append("&alias=")
+                        append(encodedAlias)
                     }
-                    val errMsg = when (val msgVal = json.opt("message")) {
-                        is JSONArray -> (0 until msgVal.length()).joinToString(", ") { msgVal.optString(it) }
-                        is String -> msgVal
-                        else -> "Unable to shorten URL"
-                    }.ifBlank { "Unable to shorten URL" }
-                    return@withContext Result.failure(Exception(errMsg))
-                } else if (body.startsWith("http://", ignoreCase = true) || body.startsWith("https://", ignoreCase = true)) {
-                    return@withContext Result.success(body)
-                } else {
-                    return@withContext Result.failure(Exception(body.ifBlank { "Invalid response from TeraboxLinks API" }))
                 }
+
+                val req = Request.Builder()
+                    .url(apiUrl)
+                    .get()
+                    .header("Accept", "application/json, text/plain, */*")
+                    .build()
+
+                val attemptResult: Result<String>? = okHttpClient.newCall(req).execute().use { resp ->
+                    val body = resp.body?.string()?.trim().orEmpty()
+                    if (!resp.isSuccessful && body.isBlank()) {
+                        ApiKeyPoolManager.reportFailureAndRotate(ApiServiceType.TERABOX_LINKS, token, resp.code, "HTTP ${resp.code}")
+                        lastError = Exception("TeraboxLinks HTTP ${resp.code}")
+                        null
+                    } else if (body.startsWith("{")) {
+                        val json = JSONObject(body)
+                        val status = json.optString("status", "").lowercase()
+                        val shortUrl = json.optString(
+                            "shortenedUrl",
+                            json.optString("shorturl", json.optString("url", ""))
+                        ).trim()
+                        if (shortUrl.isNotBlank() && (status == "success" || shortUrl.startsWith("http"))) {
+                            ApiKeyPoolManager.recordSuccess(ApiServiceType.TERABOX_LINKS, token)
+                            Result.success(shortUrl)
+                        } else {
+                            val errMsg = when (val msgVal = json.opt("message")) {
+                                is JSONArray -> (0 until msgVal.length()).joinToString(", ") { msgVal.optString(it) }
+                                is String -> msgVal
+                                else -> "Unable to shorten URL"
+                            }.ifBlank { "Unable to shorten URL" }
+                            if (errMsg.contains("api", ignoreCase = true) || errMsg.contains("invalid", ignoreCase = true) || errMsg.contains("limit", ignoreCase = true)) {
+                                ApiKeyPoolManager.reportFailureAndRotate(ApiServiceType.TERABOX_LINKS, token, resp.code, errMsg)
+                                lastError = Exception(errMsg)
+                                null
+                            } else {
+                                Result.failure(Exception(errMsg))
+                            }
+                        }
+                    } else if (body.startsWith("http://", ignoreCase = true) || body.startsWith("https://", ignoreCase = true)) {
+                        ApiKeyPoolManager.recordSuccess(ApiServiceType.TERABOX_LINKS, token)
+                        Result.success(body)
+                    } else {
+                        ApiKeyPoolManager.reportFailureAndRotate(ApiServiceType.TERABOX_LINKS, token, resp.code, body.take(80))
+                        lastError = Exception(body.ifBlank { "Invalid response from TeraboxLinks API" })
+                        null
+                    }
+                }
+
+                if (attemptResult != null) {
+                    return@withContext attemptResult
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "shortenUrlWithTeraboxLinks attempt error", e)
+                lastError = e
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "shortenUrlWithTeraboxLinks error", e)
-            Result.failure(e)
         }
+        Result.failure(lastError)
     }
 
     suspend fun fetchSubscriptions(): Result<Map<String, String>> = withContext(Dispatchers.IO) {
@@ -3277,5 +3301,115 @@ object SupabaseClient {
         }
 
         Result.success(deletedAny)
+    }
+
+    // =========================================================================
+    // DIRECT USER <-> ADMIN SUPPORT CHAT (`upload_requests` with host = "support_chat")
+    // =========================================================================
+
+    data class SupportMessage(
+        val id: String,
+        val threadUserId: String,
+        val userEmail: String,
+        val senderName: String,
+        val message: String,
+        val isFromAdmin: Boolean,
+        val createdAt: Long
+    )
+
+    suspend fun fetchSupportMessagesFromSupabase(
+        threadUserIdFilter: String? = null
+    ): Result<List<SupportMessage>> = withContext(Dispatchers.IO) {
+        val list = mutableListOf<SupportMessage>()
+        try {
+            val endpoint = if (!threadUserIdFilter.isNullOrBlank()) {
+                val enc = java.net.URLEncoder.encode(threadUserIdFilter.trim(), "UTF-8")
+                "upload_requests?select=id,title,caption,description,created_at&host=eq.support_chat&title=eq.$enc&order=created_at.asc&limit=400"
+            } else {
+                "upload_requests?select=id,title,caption,description,created_at&host=eq.support_chat&order=created_at.asc&limit=600"
+            }
+            val req = Request.Builder()
+                .url("$baseUrl/rest/v1/$endpoint")
+                .get()
+                .header("apikey", apiKey)
+                .header("Authorization", "Bearer $apiKey")
+                .header("Accept", "application/json")
+                .build()
+
+            okHttpClient.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val arr = JSONArray(resp.body?.string().orEmpty())
+                    for (i in 0 until arr.length()) {
+                        val row = arr.getJSONObject(i)
+                        val rowId = row.optString("id", UUID.randomUUID().toString())
+                        val threadId = row.optString("title", "").trim()
+                        val rawDesc = row.optString("description", "").trim()
+                        if (rawDesc.startsWith("{")) {
+                            runCatching {
+                                val obj = JSONObject(rawDesc)
+                                val id = obj.optString("id", rowId).ifBlank { rowId }
+                                val tId = obj.optString("threadUserId", threadId).ifBlank { threadId }
+                                val email = obj.optString("userEmail", "")
+                                val sender = obj.optString("senderName", row.optString("caption", "Fan"))
+                                val msg = obj.optString("message", "").trim()
+                                val fromAdmin = obj.optBoolean("isFromAdmin", false)
+                                val createdMs = obj.optLong("createdAt", 0L).takeIf { it > 0L }
+                                    ?: parseIsoToMillis(row.optString("created_at", ""), System.currentTimeMillis())
+                                if (msg.isNotBlank() && tId.isNotBlank()) {
+                                    list.add(
+                                        SupportMessage(
+                                            id = id,
+                                            threadUserId = tId,
+                                            userEmail = email,
+                                            senderName = sender,
+                                            message = msg,
+                                            isFromAdmin = fromAdmin,
+                                            createdAt = createdMs
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Result.success(list.sortedBy { it.createdAt })
+        } catch (e: Exception) {
+            Log.w(TAG, "fetchSupportMessagesFromSupabase warning: ${e.message}")
+            Result.failure(e)
+        }
+    }
+
+    suspend fun sendSupportMessageToSupabase(
+        msg: SupportMessage,
+        accessToken: String? = null
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        try {
+            val writeToken = resolveAdminWriteToken(accessToken) ?: apiKey
+            val descJson = JSONObject().apply {
+                put("id", msg.id)
+                put("threadUserId", msg.threadUserId)
+                put("userEmail", msg.userEmail)
+                put("senderName", msg.senderName)
+                put("message", msg.message)
+                put("isFromAdmin", msg.isFromAdmin)
+                put("createdAt", msg.createdAt)
+            }
+            val nowIso = Instant.ofEpochMilli(msg.createdAt).toString()
+            val payload = JSONObject().apply {
+                put("host", "support_chat")
+                put("status", if (msg.isFromAdmin) "replied" else "open")
+                put("title", msg.threadUserId)
+                put("caption", msg.senderName.take(80))
+                put("description", descJson.toString())
+                put("created_at", nowIso)
+                put("updated_at", nowIso)
+            }
+            val res = executePost("upload_requests", payload.toString(), writeToken)
+            if (res.isSuccess) Result.success(true) else Result.failure(res.exceptionOrNull() ?: Exception("Failed to send support message"))
+        } catch (e: Exception) {
+            Log.w(TAG, "sendSupportMessageToSupabase error: ${e.message}")
+            Result.failure(e)
+        }
     }
 }

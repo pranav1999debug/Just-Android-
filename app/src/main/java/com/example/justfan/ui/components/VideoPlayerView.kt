@@ -76,6 +76,9 @@ fun VideoPlayerView(
     var retryTrigger by remember { mutableIntStateOf(0) }
 
     val exoPlayer = remember(videoUrl, retryTrigger) {
+        // Preempt any background inline preview decoder before building the primary player
+        VideoCodecLeaseCoordinator.onPrimaryPlayerStarted()
+
         val reqHeaders = mutableMapOf(
             "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
             "Referer" to if (videoUrl.contains("catbox.moe")) "https://catbox.moe/" else "https://justfan.app/",
@@ -98,7 +101,11 @@ fun VideoPlayerView(
             .setExtensionRendererMode(androidx.media3.exoplayer.DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
             .setEnableDecoderFallback(true)
 
-        val mediaSourceFactory = DefaultMediaSourceFactory(httpDataSourceFactory)
+        val cachedDataSourceFactory = com.example.justfan.util.MediaCacheManager.buildCachedDataSourceFactory(
+            context = context,
+            upstreamHttpFactory = httpDataSourceFactory
+        )
+        val mediaSourceFactory = DefaultMediaSourceFactory(cachedDataSourceFactory)
 
         ExoPlayer.Builder(context, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
@@ -170,6 +177,7 @@ fun VideoPlayerView(
                 exoPlayer.clearMediaItems()
                 exoPlayer.release()
             } catch (_: Exception) {}
+            VideoCodecLeaseCoordinator.onPrimaryPlayerStopped()
         }
     }
 
@@ -189,7 +197,12 @@ fun VideoPlayerView(
                 view
             },
             update = { playerView ->
-                playerView.player = exoPlayer
+                if (playerView.player !== exoPlayer) {
+                    playerView.player = exoPlayer
+                }
+            },
+            onRelease = { playerView ->
+                playerView.player = null
             },
             modifier = Modifier.fillMaxSize()
         )

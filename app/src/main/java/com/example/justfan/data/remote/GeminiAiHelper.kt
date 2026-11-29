@@ -45,17 +45,85 @@ object GeminiAiHelper {
         val step = if (variationHint >= 0) variationHint else variationCounter.incrementAndGet()
         val angle = EDITORIAL_ANGLES[Math.floorMod(step, EDITORIAL_ANGLES.size)]
 
-        val apiKey = try {
-            BuildConfig.GEMINI_API_KEY.trim()
-        } catch (_: Throwable) {
-            ""
+        // 1. Try direct Groq AI keys from ApiKeyPoolManager (ApiServiceType.GROQ_AI)
+        val groqKeys = ApiKeyPoolManager.getOrderedCandidateKeys(ApiServiceType.GROQ_AI)
+        for (groqKey in groqKeys) {
+            if (groqKey.isBlank() || groqKey.startsWith("YOUR_", true)) continue
+            try {
+                val conn = (URL("https://api.groq.com/openai/v1/chat/completions").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    setRequestProperty("Content-Type", "application/json")
+                    setRequestProperty("Authorization", "Bearer $groqKey")
+                    connectTimeout = 15000
+                    readTimeout = 20000
+                    doOutput = true
+                }
+                val prompt = """
+                    You are an elite creative copywriter for an exclusive creator platform.
+                    Post Title: "$cleanTitle"
+                    Angle: $angle
+                    Return ONLY valid JSON: {"description": "1-2 short spicy sentences (max 30 words)", "hashtags": ["#Tag1", "#Tag2", "#Tag3", "#Tag4", "#Tag5"]}
+                """.trimIndent()
+                val reqBody = JSONObject().apply {
+                    put("model", "llama-3.3-70b-versatile")
+                    put("temperature", 0.9)
+                    put("response_format", JSONObject().put("type", "json_object"))
+                    put(
+                        "messages",
+                        JSONArray().put(
+                            JSONObject().put("role", "user").put("content", prompt)
+                        )
+                    )
+                }
+                OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(reqBody.toString()) }
+                val code = conn.responseCode
+                if (code in 200..299) {
+                    val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    conn.disconnect()
+                    val content = JSONObject(body)
+                        .optJSONArray("choices")
+                        ?.optJSONObject(0)
+                        ?.optJSONObject("message")
+                        ?.optString("content", "")
+                        .orEmpty()
+                    if (content.isNotBlank()) {
+                        val parsed = JSONObject(content)
+                        val desc = parsed.optString("description", "").trim()
+                        val tagsArr = parsed.optJSONArray("hashtags") ?: JSONArray()
+                        val tagsList = mutableListOf<String>()
+                        for (i in 0 until tagsArr.length()) {
+                            val t = tagsArr.optString(i, "").trim()
+                            if (t.isNotEmpty()) tagsList.add(if (t.startsWith("#")) t else "#$t")
+                        }
+                        if (desc.isNotBlank()) {
+                            ApiKeyPoolManager.recordSuccess(ApiServiceType.GROQ_AI, groqKey)
+                            return@withContext Result.success(
+                                GeneratedContentDetails(
+                                    description = desc,
+                                    hashtags = if (tagsList.isNotEmpty()) tagsList else buildSmartHashtags(cleanTitle, step)
+                                )
+                            )
+                        }
+                    }
+                } else {
+                    val err = conn.errorStream?.bufferedReader()?.readText().orEmpty()
+                    conn.disconnect()
+                    ApiKeyPoolManager.reportFailureAndRotate(ApiServiceType.GROQ_AI, groqKey, code, err)
+                }
+            } catch (e: Exception) {
+                ApiKeyPoolManager.reportFailureAndRotate(ApiServiceType.GROQ_AI, groqKey, 500, e.message ?: "Groq error")
+            }
         }
 
-        if (apiKey.isNotBlank() &&
-            !apiKey.equals("YOUR_GEMINI_API_KEY", ignoreCase = true) &&
-            !apiKey.equals("null", ignoreCase = true)
-        ) {
-            val candidateModels = listOf("gemini-3.5-flash", "gemini-flash-latest")
+        // 2. Try Gemini AI keys from ApiKeyPoolManager (ApiServiceType.GEMINI_AI)
+        val geminiKeys = ApiKeyPoolManager.getOrderedCandidateKeys(ApiServiceType.GEMINI_AI)
+        val candidateModels = listOf("gemini-3.5-flash", "gemini-flash-latest")
+        for (apiKey in geminiKeys) {
+            if (apiKey.isBlank() ||
+                apiKey.equals("YOUR_GEMINI_API_KEY", ignoreCase = true) ||
+                apiKey.equals("null", ignoreCase = true)
+            ) continue
+
             for (model in candidateModels) {
                 try {
                     val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
@@ -146,6 +214,7 @@ object GeminiAiHelper {
                                 }
 
                                 if (desc.isNotBlank()) {
+                                    ApiKeyPoolManager.recordSuccess(ApiServiceType.GEMINI_AI, apiKey)
                                     return@withContext Result.success(
                                         GeneratedContentDetails(
                                             description = desc,
@@ -156,11 +225,15 @@ object GeminiAiHelper {
                             }
                         }
                     } else {
+                        val err = conn.errorStream?.bufferedReader()?.readText().orEmpty()
                         Log.w(TAG, "Model $model returned HTTP $code")
                         conn.disconnect()
+                        ApiKeyPoolManager.reportFailureAndRotate(ApiServiceType.GEMINI_AI, apiKey, code, err)
+                        if (code in listOf(401, 403, 429)) break // move to next Gemini API key in pool
                     }
                 } catch (e: Exception) {
                     Log.w(TAG, "Exception calling Gemini with $model: ${e.message}")
+                    ApiKeyPoolManager.reportFailureAndRotate(ApiServiceType.GEMINI_AI, apiKey, 500, e.message ?: "Gemini exception")
                 }
             }
         }

@@ -65,7 +65,10 @@ object OneSignalManager {
     private val _pendingTargetScreen = MutableStateFlow<String?>(null)
     val pendingTargetScreen: StateFlow<String?> = _pendingTargetScreen.asStateFlow()
 
-    private const val DEFAULT_WEB_URL = "https://justfan.netlify.app"
+    private val _pendingTargetPostId = MutableStateFlow<String?>(null)
+    val pendingTargetPostId: StateFlow<String?> = _pendingTargetPostId.asStateFlow()
+
+    private const val DEFAULT_WEB_URL = "https://onlyforjustfans.netlify.app"
 
     fun consumePendingTargetScreen() {
         _pendingTargetScreen.value = null
@@ -73,6 +76,14 @@ object OneSignalManager {
 
     fun setPendingTargetScreen(screen: String?) {
         _pendingTargetScreen.value = screen
+    }
+
+    fun consumePendingTargetPostId() {
+        _pendingTargetPostId.value = null
+    }
+
+    fun setPendingTargetPostId(postId: String?) {
+        _pendingTargetPostId.value = postId?.trim()?.takeIf { it.isNotEmpty() }
     }
 
     fun getAppId(): String = APP_ID
@@ -115,7 +126,7 @@ object OneSignalManager {
                 }
             })
 
-            // Listen for notification clicks
+            // Listen for notification clicks so clicking a notification directly opens the Content Page or target page
             OneSignal.Notifications.addClickListener(object : INotificationClickListener {
                 override fun onClick(event: INotificationClickEvent) {
                     val notification = event.notification
@@ -123,19 +134,41 @@ object OneSignalManager {
                     val body = notification.body ?: ""
                     val additional = notification.additionalData
                     val eventType = additional?.optString("type", "push_clicked") ?: "push_clicked"
-                    val targetPostId = additional?.optString("post_id", null)
-                    val targetScreen = additional?.optString("target_screen", "")
-                        ?.ifBlank { if (eventType == "new_request") "requests" else "home" }
+                    val directPostId = additional?.optString("post_id", "")?.trim()?.takeIf { it.isNotEmpty() }
+                    val launchUrl = notification.launchURL
+                        ?: additional?.optString("web_url", "")
+                        ?: additional?.optString("post_url", "")
+                        ?: ""
 
-                    if (!targetScreen.isNullOrBlank()) {
-                        _pendingTargetScreen.value = targetScreen
+                    val extractedPostIdFromUrl = if (launchUrl.contains("/post/", ignoreCase = true)) {
+                        launchUrl.substringAfter("/post/").substringBefore("?").substringBefore("#").trim()
+                    } else {
+                        null
+                    }
+
+                    val resolvedPostId = directPostId ?: extractedPostIdFromUrl
+                    if (!resolvedPostId.isNullOrBlank()) {
+                        _pendingTargetPostId.value = resolvedPostId
+                    } else {
+                        val targetScreen = additional?.optString("target_screen", "")
+                            ?.ifBlank {
+                                when (eventType) {
+                                    "new_request", "request_status" -> "requests"
+                                    "support_chat" -> "support"
+                                    "new_payment", "new_user" -> "admin"
+                                    else -> "home"
+                                }
+                            }
+                        if (!targetScreen.isNullOrBlank()) {
+                            _pendingTargetScreen.value = targetScreen
+                        }
                     }
 
                     recordInAppEvent(
                         type = eventType,
                         title = title,
                         body = body,
-                        targetPostId = targetPostId
+                        targetPostId = resolvedPostId
                     )
                 }
             })
@@ -278,12 +311,13 @@ object OneSignalManager {
             body = message,
             targetPostId = post.id
         )
+        val postDeepLink = "https://onlyforjustfans.netlify.app/post/${post.id}"
         showLocalSystemNotification(
             context = context ?: appContext,
             title = title,
             message = message,
             targetPostId = post.id,
-            targetScreen = "home"
+            targetScreen = "post_detail"
         )
         sendNotification(
             title = title,
@@ -291,11 +325,237 @@ object OneSignalManager {
             data = mapOf(
                 "type" to "post_created",
                 "trigger" to "new_post",
-                "target_screen" to "home",
+                "target_screen" to "post_detail",
                 "post_id" to post.id,
+                "post_url" to postDeepLink,
                 "title" to post.title
             ),
             bigPictureUrl = post.imageUrl,
+            webUrl = postDeepLink,
+            context = context
+        )
+    }
+
+    /**
+     * Trigger 1B: Fired whenever an Admin edits/updates an existing post.
+     * Clicking the push notification directly opens that post's Content Page.
+     */
+    fun triggerPostEditedNotification(post: PostEntity, context: Context? = null) {
+        val title = "✨ Updated Gallery: ${post.title}"
+        val message = "${post.title} was just updated with fresh content — Tap to open!"
+        val postDeepLink = "https://onlyforjustfans.netlify.app/post/${post.id}"
+
+        addTriggers(
+            mapOf(
+                "event_type" to "post_edited",
+                "post_id" to post.id,
+                "post_title" to post.title
+            )
+        )
+        recordInAppEvent(
+            type = "post_edited",
+            title = title,
+            body = message,
+            targetPostId = post.id
+        )
+        showLocalSystemNotification(
+            context = context ?: appContext,
+            title = title,
+            message = message,
+            targetPostId = post.id,
+            targetScreen = "post_detail"
+        )
+        sendNotification(
+            title = title,
+            message = message,
+            data = mapOf(
+                "type" to "post_edited",
+                "trigger" to "post_edited",
+                "target_screen" to "post_detail",
+                "post_id" to post.id,
+                "post_url" to postDeepLink,
+                "title" to post.title
+            ),
+            bigPictureUrl = post.imageUrl,
+            webUrl = postDeepLink,
+            context = context
+        )
+    }
+
+    /**
+     * Trigger 1C: Fired whenever any user comments on a post.
+     * Clicking the push notification directly opens that post's Content Page.
+     */
+    fun triggerNewCommentNotification(
+        postId: String,
+        postTitle: String,
+        authorName: String,
+        commentContent: String,
+        postImageUrl: String? = null,
+        context: Context? = null
+    ) {
+        val maskedAuthor = com.example.justfan.util.UsernameMasker.maskUsername(authorName)
+        val cleanPreview = commentContent.trim().take(80)
+        val title = "💬 New Comment on ${postTitle.ifBlank { "Gallery" }}"
+        val message = "$maskedAuthor: \"$cleanPreview\" — Tap to view discussion!"
+        val postDeepLink = "https://onlyforjustfans.netlify.app/post/$postId"
+
+        addTriggers(
+            mapOf(
+                "event_type" to "new_comment",
+                "post_id" to postId,
+                "comment_author" to maskedAuthor
+            )
+        )
+        recordInAppEvent(
+            type = "new_comment",
+            title = title,
+            body = message,
+            targetPostId = postId
+        )
+        showLocalSystemNotification(
+            context = context ?: appContext,
+            title = title,
+            message = message,
+            targetPostId = postId,
+            targetScreen = "post_detail"
+        )
+        sendNotification(
+            title = title,
+            message = message,
+            data = mapOf(
+                "type" to "new_comment",
+                "trigger" to "new_comment",
+                "target_screen" to "post_detail",
+                "post_id" to postId,
+                "post_url" to postDeepLink
+            ),
+            bigPictureUrl = postImageUrl,
+            webUrl = postDeepLink,
+            context = context
+        )
+    }
+
+    /**
+     * Trigger 1D: Fired whenever a new user signs in / registers or joins the app.
+     */
+    fun triggerNewUserJoinedNotification(
+        emailOrName: String,
+        tier: String = "free",
+        context: Context? = null
+    ) {
+        val maskedUser = com.example.justfan.util.UsernameMasker.maskUsername(emailOrName)
+        val title = "🎉 New Member Joined: $maskedUser"
+        val message = "$maskedUser just joined JUSTFAN (${tier.uppercase()} tier)."
+
+        addTriggers(
+            mapOf(
+                "event_type" to "new_user",
+                "member" to maskedUser
+            )
+        )
+        recordInAppEvent(
+            type = "new_user",
+            title = title,
+            body = message
+        )
+        showLocalSystemNotification(
+            context = context ?: appContext,
+            title = title,
+            message = message,
+            targetScreen = "admin"
+        )
+        sendNotification(
+            title = title,
+            message = message,
+            data = mapOf(
+                "type" to "new_user",
+                "trigger" to "new_user",
+                "target_screen" to "admin",
+                "member" to maskedUser
+            ),
+            webUrl = DEFAULT_WEB_URL,
+            context = context
+        )
+    }
+
+    /**
+     * Trigger 1E: Fired whenever an Admin updates a request or payment status.
+     */
+    fun triggerRequestStatusUpdatedNotification(
+        requestId: String,
+        status: String,
+        requesterName: String,
+        downloadLink: String? = null,
+        context: Context? = null
+    ) {
+        val maskedRequester = com.example.justfan.util.UsernameMasker.maskUsername(requesterName)
+        val title = "🔔 Request Update (${status.uppercase()})"
+        val message = "Request for $maskedRequester is now ${status.uppercase()}."
+
+        recordInAppEvent(
+            type = "request_status",
+            title = title,
+            body = message
+        )
+        showLocalSystemNotification(
+            context = context ?: appContext,
+            title = title,
+            message = message,
+            targetScreen = "requests"
+        )
+        sendNotification(
+            title = title,
+            message = message,
+            data = mapOf(
+                "type" to "request_status",
+                "trigger" to "request_status",
+                "target_screen" to "requests",
+                "request_id" to requestId,
+                "status" to status,
+                "download_link" to downloadLink.orEmpty()
+            ),
+            webUrl = DEFAULT_WEB_URL,
+            context = context
+        )
+    }
+
+    /**
+     * Trigger 1F: Fired whenever a User or Admin sends a message in the Support Chat system.
+     */
+    fun triggerSupportMessageNotification(
+        senderName: String,
+        messageText: String,
+        threadUserId: String,
+        isFromAdmin: Boolean,
+        context: Context? = null
+    ) {
+        val maskedSender = if (isFromAdmin) "Admin Support" else com.example.justfan.util.UsernameMasker.maskUsername(senderName)
+        val title = if (isFromAdmin) "🛡️ Admin Support Replied" else "💬 New Support Message from $maskedSender"
+        val cleanPreview = messageText.trim().take(90)
+        val targetScr = if (isFromAdmin) "support" else "admin"
+
+        recordInAppEvent(
+            type = "support_chat",
+            title = title,
+            body = cleanPreview
+        )
+        showLocalSystemNotification(
+            context = context ?: appContext,
+            title = title,
+            message = cleanPreview,
+            targetScreen = targetScr
+        )
+        sendNotification(
+            title = title,
+            message = cleanPreview,
+            data = mapOf(
+                "type" to "support_chat",
+                "trigger" to "support_chat",
+                "target_screen" to targetScr,
+                "thread_user_id" to threadUserId,
+                "is_from_admin" to isFromAdmin.toString()
+            ),
             webUrl = DEFAULT_WEB_URL,
             context = context
         )
@@ -507,24 +767,37 @@ object OneSignalManager {
         context: Context? = null
     ): Result<Boolean> = withContext(Dispatchers.IO) {
         val targetContext = context ?: appContext
-        var apiKey = getRestApiKey(targetContext)
+        val candidateKeys = mutableListOf<String>()
+        getRestApiKey(targetContext)?.let { if (it.isNotBlank()) candidateKeys.add(it) }
+        com.example.justfan.data.remote.ApiKeyPoolManager.getOrderedCandidateKeys(
+            com.example.justfan.data.remote.ApiServiceType.ONESIGNAL
+        ).forEach { k ->
+            if (k.isNotBlank() && k !in candidateKeys) candidateKeys.add(k)
+        }
 
-        if (apiKey.isNullOrBlank()) {
-            apiKey = try {
-                com.example.justfan.data.remote.SecretsStore.getOrNull("onesignal_rest_api_key")
-                    ?: com.example.justfan.data.remote.SecretsStore.getOrNull("onesignal_api_key")
-                    ?: com.example.justfan.data.remote.SecretsStore.getOrNull("ONESIGNAL_REST_API_KEY")
-                    ?: com.example.justfan.data.remote.SecretsStore.getOrNull("one_signal_api_key")
-                    ?: com.example.justfan.data.remote.SecretsStore.getOrNull("onesignal_key")
+        if (candidateKeys.isEmpty()) {
+            try {
+                listOf(
+                    "onesignal_rest_api_key",
+                    "onesignal_api_key",
+                    "ONESIGNAL_REST_API_KEY",
+                    "one_signal_api_key",
+                    "onesignal_key"
+                ).forEach { secretName ->
+                    com.example.justfan.data.remote.SecretsStore.getOrNull(secretName)?.let { raw ->
+                        raw.split(Regex("[,;\\n\\r]+")).map { it.trim() }.filter { it.isNotEmpty() }.forEach { k ->
+                            if (k !in candidateKeys) candidateKeys.add(k)
+                        }
+                    }
+                }
             } catch (_: Exception) {
-                null
             }
         }
 
-        if (apiKey.isNullOrBlank()) {
+        if (candidateKeys.isEmpty()) {
             Log.i(
                 TAG,
-                "OneSignal trigger & local notification dispatched for \"$title\" (set ONESIGNAL_REST_API_KEY in Secrets or app_secrets for cross-device REST broadcast)."
+                "OneSignal trigger & local notification dispatched for \"$title\" (add OneSignal REST key in Admin API Pool for cross-device broadcast)."
             )
             return@withContext Result.success(true)
         }
@@ -589,30 +862,46 @@ object OneSignalManager {
             return Pair(code, responseText)
         }
 
-        try {
-            // Broadcast to both "Subscribed Users" and "Total Subscriptions" (covers all Android & Web push subscribers)
-            var (code, responseText) = postOneSignalNotification(
-                apiKey,
-                listOf("Subscribed Users", "Total Subscriptions")
-            )
-            if (code !in 200..299) {
-                // Fallback to "All" segment if custom segment names differ
-                val fallback = postOneSignalNotification(apiKey, listOf("All"))
-                code = fallback.first
-                responseText = fallback.second
-            }
+        var lastFailure: Exception? = null
+        for (apiKey in candidateKeys) {
+            try {
+                var (code, responseText) = postOneSignalNotification(
+                    apiKey,
+                    listOf("Subscribed Users", "Total Subscriptions")
+                )
+                if (code !in 200..299) {
+                    val fallback = postOneSignalNotification(apiKey, listOf("All"))
+                    code = fallback.first
+                    responseText = fallback.second
+                }
 
-            if (code in 200..299) {
-                Log.i(TAG, "OneSignal push notification broadcasted to mobile & web: $title - Response: $responseText")
-                Result.success(true)
-            } else {
-                Log.e(TAG, "OneSignal send notification failed ($code): $responseText")
-                Result.failure(Exception("OneSignal broadcast failed ($code): $responseText"))
+                if (code in 200..299) {
+                    com.example.justfan.data.remote.ApiKeyPoolManager.recordSuccess(
+                        com.example.justfan.data.remote.ApiServiceType.ONESIGNAL,
+                        apiKey
+                    )
+                    Log.i(TAG, "OneSignal push notification broadcasted: $title")
+                    return@withContext Result.success(true)
+                } else {
+                    com.example.justfan.data.remote.ApiKeyPoolManager.reportFailureAndRotate(
+                        com.example.justfan.data.remote.ApiServiceType.ONESIGNAL,
+                        apiKey,
+                        code,
+                        responseText
+                    )
+                    lastFailure = Exception("OneSignal broadcast failed ($code): $responseText")
+                }
+            } catch (e: Exception) {
+                com.example.justfan.data.remote.ApiKeyPoolManager.reportFailureAndRotate(
+                    com.example.justfan.data.remote.ApiServiceType.ONESIGNAL,
+                    apiKey,
+                    500,
+                    e.message ?: "OneSignal exception"
+                )
+                lastFailure = e
             }
-        } catch (e: Exception) {
-            Log.e(TAG, "Error broadcasting notification", e)
-            Result.failure(e)
         }
+        Result.failure(lastFailure ?: Exception("All OneSignal REST API keys failed"))
     }
 
     /**

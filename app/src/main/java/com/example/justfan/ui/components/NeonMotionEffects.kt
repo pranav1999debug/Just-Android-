@@ -181,8 +181,9 @@ fun ShimmerHighlightText(
     val primary = MaterialTheme.colorScheme.primary
     val secondary = MaterialTheme.colorScheme.secondary
     val container = MaterialTheme.colorScheme.primaryContainer
-    val shimmerColors = remember(primary, secondary, container, colors) {
-        colors ?: listOf(primary, MaterialTheme.colorScheme.onPrimaryContainer, secondary, container, primary)
+    val onContainer = MaterialTheme.colorScheme.onPrimaryContainer
+    val shimmerColors = remember(primary, secondary, container, onContainer, colors) {
+        colors ?: listOf(primary, onContainer, secondary, container, primary)
     }
 
     val infiniteTransition = rememberInfiniteTransition(label = "shimmer_text_transition")

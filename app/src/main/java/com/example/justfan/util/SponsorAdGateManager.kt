@@ -1,8 +1,6 @@
 package com.example.justfan.util
 
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import android.widget.Toast
 import com.example.justfan.data.model.PostEntity
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -84,12 +82,9 @@ object SponsorAdGateManager {
         ).show()
 
         runCatching {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(SPONSOR_URL)).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(intent)
+            OperaVpnAndChromeBridge.openInChromeExtensionTab(context, SPONSOR_URL)
         }.onFailure {
-            Toast.makeText(context, "Unable to open browser for sponsor page.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, "Unable to open Chrome for sponsor page.", Toast.LENGTH_SHORT).show()
         }
     }
 

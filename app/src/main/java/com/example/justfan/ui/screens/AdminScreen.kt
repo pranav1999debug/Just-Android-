@@ -46,6 +46,7 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -74,6 +75,8 @@ import com.example.justfan.ui.theme.GoldAccent
 import com.example.justfan.ui.theme.SuccessGreen
 import kotlinx.coroutines.launch
 import java.util.UUID
+import java.text.DateFormat
+import java.util.Date
 
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -422,6 +425,10 @@ fun AdminUsersTab(
     val scope = rememberCoroutineScope()
     val remoteVersionConfig by VersionGateManager.remoteConfig.collectAsState()
     var versionSyncBanner by remember { mutableStateOf<String?>(null) }
+    var activityAnalytics by remember { mutableStateOf<SupabaseClient.ActivityAnalytics?>(null) }
+    LaunchedEffect(Unit) {
+        activityAnalytics = SupabaseClient.fetchActivityAnalytics().getOrNull()
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -501,6 +508,32 @@ fun AdminUsersTab(
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
+                    }
+                }
+            }
+        }
+
+        item {
+            val analytics = activityAnalytics
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("User Activity Analytics", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        IconButton(onClick = { onRefresh(); activityAnalytics = null }) {
+                            Icon(Icons.Default.Refresh, contentDescription = "Refresh analytics")
+                        }
+                    }
+                    if (analytics == null) {
+                        Text("No activity data yet or analytics migration is not applied.", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else {
+                        val lastSeen = analytics.lastActiveAt?.let { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it)) }.orEmpty()
+                        Text("Last active: ${analytics.lastActiveEmail ?: "Anonymous device"}${if (lastSeen.isNotBlank()) " • $lastSeen" else ""}", fontSize = 11.sp)
+                        Text("Current active (last 5 min): ${analytics.currentActiveUsers} • Monthly active (30 days): ${analytics.monthlyActiveUsers}", fontSize = 11.sp)
+                        Text("By country: ${analytics.activeUsersByCountry.entries.joinToString { (country, count) -> "$country $count" }.ifBlank { "No country data" }}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }

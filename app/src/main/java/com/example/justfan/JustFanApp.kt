@@ -36,7 +36,7 @@ class JustFanApp : Application(), ImageLoaderFactory {
     override fun newImageLoader(): ImageLoader {
         val httpCacheDir = File(cacheDir, "okhttp_image_network_cache")
         val okHttpClient = OkHttpClient.Builder()
-            .cache(Cache(httpCacheDir, 120L * 1024 * 1024)) // 120 MB HTTP cache
+            .cache(Cache(httpCacheDir, 64L * 1024 * 1024)) // 64 MB image HTTP cache
             .connectTimeout(20, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .addInterceptor { chain ->
@@ -58,14 +58,14 @@ class JustFanApp : Application(), ImageLoaderFactory {
             .networkCachePolicy(CachePolicy.ENABLED)
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(0.30) // 30% RAM cache for instant image display
+                    .maxSizePercent(0.15) // 15% RAM cache for instant image display
                     .strongReferencesEnabled(true)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
                     .directory(cacheDir.resolve("image_cache"))
-                    .maxSizeBytes(250L * 1024 * 1024) // 250 MB disk cache for offline/instant reload
+                    .maxSizeBytes(128L * 1024 * 1024) // 128 MB disk cache for offline/instant reload
                     .build()
             }
             .respectCacheHeaders(false)

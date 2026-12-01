@@ -50,7 +50,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.justfan.ui.theme.GoldAccent
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -66,14 +65,10 @@ fun Modifier.animatedNeonBorder(
     durationMs: Int = 3600
 ): Modifier = composed {
     val primary = MaterialTheme.colorScheme.primary
-    val gradientColors = remember(primary, colors) {
-        colors ?: listOf(
-            primary,
-            Color(0xFFA855F7),
-            Color(0xFFEC4899),
-            GoldAccent,
-            primary
-        )
+    val secondary = MaterialTheme.colorScheme.secondary
+    val container = MaterialTheme.colorScheme.primaryContainer
+    val gradientColors = remember(primary, secondary, container, colors) {
+        colors ?: listOf(primary, container, secondary, primary.copy(alpha = 0.72f), primary)
     }
 
     val infiniteTransition = rememberInfiniteTransition(label = "neon_border_transition")
@@ -184,14 +179,10 @@ fun ShimmerHighlightText(
     durationMs: Int = 2600
 ) {
     val primary = MaterialTheme.colorScheme.primary
-    val shimmerColors = remember(primary, colors) {
-        colors ?: listOf(
-            primary,
-            Color.White,
-            GoldAccent,
-            Color(0xFFA855F7),
-            primary
-        )
+    val secondary = MaterialTheme.colorScheme.secondary
+    val container = MaterialTheme.colorScheme.primaryContainer
+    val shimmerColors = remember(primary, secondary, container, colors) {
+        colors ?: listOf(primary, MaterialTheme.colorScheme.onPrimaryContainer, secondary, container, primary)
     }
 
     val infiniteTransition = rememberInfiniteTransition(label = "shimmer_text_transition")
@@ -284,7 +275,7 @@ fun HighlightedCreatorBadge(
         modifier = modifier.animatedNeonBorder(
             cornerRadius = 999.dp,
             borderWidth = 1.dp,
-            colors = listOf(primary, GoldAccent, Color(0xFFA855F7), primary),
+            colors = listOf(primary, MaterialTheme.colorScheme.secondary, MaterialTheme.colorScheme.primaryContainer, primary),
             durationMs = 4200
         )
     ) {
@@ -298,7 +289,7 @@ fun HighlightedCreatorBadge(
             Icon(
                 imageVector = Icons.Default.AutoAwesome,
                 contentDescription = null,
-                tint = GoldAccent,
+                tint = MaterialTheme.colorScheme.secondary,
                 modifier = Modifier.size(if (compact) 10.dp else 12.dp)
             )
             Spacer(modifier = Modifier.width(4.dp))
@@ -306,7 +297,7 @@ fun HighlightedCreatorBadge(
                 text = cleanAuthor,
                 fontSize = if (compact) 10.sp else 11.sp,
                 fontWeight = FontWeight.ExtraBold,
-                colors = listOf(primary, Color.White, GoldAccent, primary),
+                colors = listOf(primary, MaterialTheme.colorScheme.onPrimaryContainer, MaterialTheme.colorScheme.secondary, primary),
                 durationMs = 2800
             )
         }

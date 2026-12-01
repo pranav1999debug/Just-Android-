@@ -116,6 +116,64 @@ object SupabaseClient {
         }
     }
 
+    data class ActivityAnalytics(
+        val lastActiveEmail: String?,
+        val lastActiveAt: Long?,
+        val currentActiveUsers: Int,
+        val monthlyActiveUsers: Int,
+        val activeUsersByCountry: Map<String, Int>
+    )
+
+    suspend fun recordActivitySession(deviceId: String, userId: String?, email: String?, countryCode: String?): Result<Boolean> = withContext(Dispatchers.IO) {
+        runCatching {
+            val conn = openConnection("user_activity_sessions?on_conflict=device_id", "POST")
+            conn.setRequestProperty("Prefer", "resolution=merge-duplicates,return=minimal")
+            val payload = JSONObject().apply {
+                put("device_id", deviceId)
+                if (userId.isNullOrBlank()) put("user_id", JSONObject.NULL) else put("user_id", userId)
+                if (email.isNullOrBlank()) put("user_email", JSONObject.NULL) else put("user_email", email.trim().lowercase())
+                if (countryCode.isNullOrBlank()) put("country_code", JSONObject.NULL) else put("country_code", countryCode.uppercase())
+                put("last_seen_at", Instant.now().toString())
+            }
+            OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload.toString()) }
+            val code = conn.responseCode
+            conn.disconnect()
+            if (code !in 200..299) error("Activity session write failed (HTTP $code)")
+            true
+        }
+    }
+
+    suspend fun fetchActivityAnalytics(): Result<ActivityAnalytics> = withContext(Dispatchers.IO) {
+        runCatching {
+            val conn = openConnection("user_activity_sessions?select=user_email,country_code,last_seen_at&order=last_seen_at.desc&limit=1000", "GET")
+            val code = conn.responseCode
+            if (code !in 200..299) error("Activity analytics read failed (HTTP $code)")
+            val arr = JSONArray(conn.inputStream.bufferedReader().readText())
+            conn.disconnect()
+            val now = System.currentTimeMillis()
+            val monthStart = now - 30L * 24L * 60L * 60L * 1000L
+            val currentStart = now - 5L * 60L * 1000L
+            var current = 0
+            var monthly = 0
+            val countries = linkedMapOf<String, Int>()
+            var lastEmail: String? = null
+            var lastAt: Long? = null
+            for (i in 0 until arr.length()) {
+                val item = arr.getJSONObject(i)
+                val seenAt = parseIsoToMillis(item.optString("last_seen_at"))
+                val email = item.optString("user_email", "").takeIf { it.isNotBlank() && it != "null" }
+                if (lastAt == null || seenAt > (lastAt ?: 0L)) { lastAt = seenAt; lastEmail = email }
+                if (seenAt >= currentStart) current++
+                if (seenAt >= monthStart) {
+                    monthly++
+                    val country = item.optString("country_code", "").uppercase().ifBlank { "UNKNOWN" }
+                    countries[country] = (countries[country] ?: 0) + 1
+                }
+            }
+            ActivityAnalytics(lastEmail, lastAt, current, monthly, countries)
+        }
+    }
+
     suspend fun executePatch(endpoint: String, jsonPayload: String, accessToken: String? = null): Result<String> = withContext(Dispatchers.IO) {
         try {
             val fullUrl = if (endpoint.startsWith("http")) endpoint else "$baseUrl/rest/v1/$endpoint"

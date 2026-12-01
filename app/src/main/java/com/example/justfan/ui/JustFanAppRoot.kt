@@ -59,6 +59,9 @@ import com.example.justfan.ui.components.UpdateAvailableBanner
 import com.example.justfan.ui.components.UpdateRequiredScreen
 import com.example.justfan.ui.components.VersionGateCheckingScreen
 import com.example.justfan.util.MediaCacheManager
+import com.example.justfan.util.getDeviceId
+import com.example.justfan.data.remote.SupabaseClient
+import java.util.Locale
 import com.example.justfan.util.OperaVpnAndChromeBridge
 import com.example.justfan.util.SponsorAdGateManager
 import com.example.justfan.util.TelegramInAppUpdater
@@ -137,7 +140,8 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
     LaunchedEffect(Unit) {
         SponsorAdGateManager.syncFromPrefs(context)
         OperaVpnAndChromeBridge.init(context)
-        VersionGateManager.checkVersionGate()
+        VersionGateManager.checkVersionGate(checkGitHubRelease = true)
+        SupabaseClient.recordActivitySession(getDeviceId(context), userProfile.id.takeUnless { it == "guest_user" }, userProfile.email, Locale.getDefault().country)
     }
 
     DisposableEffect(lifecycleOwner) {
@@ -147,7 +151,8 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
                     pendingUnlockedAdGatePostId = unlockedPostId
                 }
                 coroutineScope.launch {
-                    VersionGateManager.checkVersionGate()
+                    VersionGateManager.checkVersionGate(checkGitHubRelease = true)
+                    SupabaseClient.recordActivitySession(getDeviceId(context), userProfile.id.takeUnless { it == "guest_user" }, userProfile.email, Locale.getDefault().country)
                 }
             }
         }

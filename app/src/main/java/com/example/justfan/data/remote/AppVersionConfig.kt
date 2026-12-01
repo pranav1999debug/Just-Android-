@@ -103,10 +103,14 @@ object VersionGateManager {
         checkMutex.withLock {
             val fetched = fetchCombinedDatabaseVersionConfig()
             val githubRelease = if (checkGitHubRelease) fetchLatestGitHubReleaseInfo() else null
+            val githubVersion = githubRelease?.second?.let(::parseReleaseVersion)
 
             if (fetched != null) {
                 val mergedConfig = if (githubRelease != null) {
+                    val latest = maxOf(fetched.latestVersion, githubVersion ?: fetched.latestVersion)
                     fetched.copy(
+                        latestVersion = latest,
+                        latestVersionName = if (githubVersion != null) "${githubVersion}.0" else fetched.latestVersionName,
                         updateUrl = githubRelease.first.ifBlank { fetched.updateUrl },
                         releaseTag = githubRelease.second,
                         assetSizeBytes = githubRelease.third
@@ -157,11 +161,19 @@ object VersionGateManager {
                     }
                 }
                 if (githubRelease != null) {
-                    _remoteConfig.value = _remoteConfig.value.copy(
+                    val latest = maxOf(AppVersionConfig.APP_VERSION, githubVersion ?: AppVersionConfig.APP_VERSION)
+                    val config = _remoteConfig.value.copy(
+                        latestVersion = latest,
+                        latestVersionName = if (githubVersion != null) "${githubVersion}.0" else _remoteConfig.value.latestVersionName,
                         updateUrl = githubRelease.first.ifBlank { AppVersionConfig.DEFAULT_UPDATE_URL },
                         releaseTag = githubRelease.second,
                         assetSizeBytes = githubRelease.third
                     )
+                    _remoteConfig.value = config
+                    if (AppVersionConfig.APP_VERSION < latest) {
+                        _state.value = VersionGateState.OptionalUpdateAvailable(config)
+                        return@withLock _state.value
+                    }
                 }
                 val current = _state.value
                 val fallback = if (current is VersionGateState.UpdateRequired) {
@@ -175,6 +187,10 @@ object VersionGateManager {
         }
     }
 
+    private fun parseReleaseVersion(tag: String): Int? {
+        val match = Regex("^justfan-v(\\d+)(?:\\.\\d+)?-", RegexOption.IGNORE_CASE).find(tag.trim())
+        return match?.groupValues?.getOrNull(1)?.toIntOrNull()
+    }
     private fun fetchLatestGitHubReleaseInfo(): Triple<String, String, Long>? {
         var conn: HttpURLConnection? = null
         return try {

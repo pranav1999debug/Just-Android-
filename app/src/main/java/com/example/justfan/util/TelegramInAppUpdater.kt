@@ -7,6 +7,7 @@ import android.content.pm.PackageManager
 import android.content.pm.Signature
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.widget.Toast
 import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
@@ -406,6 +407,16 @@ object TelegramInAppUpdater {
     ) {
         if (!apkFile.exists()) {
             Toast.makeText(context, "Update file not found in cache. Re-downloading...", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+            runCatching {
+                context.startActivity(Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:${context.packageName}")
+                ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) })
+                Toast.makeText(context, "Allow JustFan to install updates, then tap Install again.", Toast.LENGTH_LONG).show()
+            }.onFailure { openExternalDownloadFallback(context, fallbackUrl) }
             return
         }
 

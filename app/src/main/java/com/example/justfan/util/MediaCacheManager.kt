@@ -27,14 +27,14 @@ import java.util.concurrent.TimeUnit
 
 /**
  * High-speed disk & memory cache manager for both Images (Coil) and Videos (Media3 SimpleCache).
- * - Caches up to 350 MB of video streams on disk so repeated video playback in Discover, Feed,
+ * - Caches up to 200 MB of video streams on disk so repeated video playback in Discover, Feed,
  *   and Content Page is instantaneous.
  * - Pre-fetches cover images, gallery images, and initial video chunks in the background.
  */
 @OptIn(UnstableApi::class)
 object MediaCacheManager {
     private const val TAG = "MediaCacheManager"
-    private const val MAX_VIDEO_CACHE_BYTES = 350L * 1024 * 1024 // 350 MB video disk cache
+    private const val MAX_VIDEO_CACHE_BYTES = 200L * 1024 * 1024 // 200 MB video disk cache
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private val prefetchedUrls = ConcurrentHashMap.newKeySet<String>()

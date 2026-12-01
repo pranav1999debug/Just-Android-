@@ -85,7 +85,7 @@ fun HomeScreen(
             val matchesFilter = when (selectedFilter) {
                 "Free" -> post.isFree
                 "Premium" -> !post.isFree
-                "Video" -> post.linkUrl.contains(".mp4") || post.imageUrl.contains(".mp4")
+                "Video" -> com.example.justfan.ui.components.resolvePostVideoUrl(post) != null
                 else -> true
             }
 
@@ -151,7 +151,8 @@ fun HomeScreen(
                                     onPostClick = { postId ->
                                         posts.find { it.id == postId }?.let(onPostClick)
                                     },
-                                    onViewAllClick = onViewAllTrending
+                                    onViewAllClick = onViewAllTrending,
+                                    isPaidOrLegendary = isPaidOrLegendary
                                 )
 
                                 // 2. Small Homepage Section for Free Users: Successful Request Uploads (Request Image + Reference Link)
@@ -167,7 +168,8 @@ fun HomeScreen(
                                     historicalPosts = historicalPosts,
                                     onPostClick = { postId ->
                                         posts.find { it.id == postId }?.let(onPostClick)
-                                    }
+                                    },
+                                    isPaidOrLegendary = isPaidOrLegendary
                                 )
 
                                 Spacer(modifier = Modifier.height(8.dp))
@@ -183,10 +185,10 @@ fun HomeScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
+                            com.example.justfan.ui.components.ShimmerHighlightText(
                                 text = "Latest Posts (${filteredPosts.size})",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.ExtraBold
                             )
                         }
                     }

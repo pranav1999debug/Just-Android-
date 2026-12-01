@@ -1,7 +1,5 @@
 package com.example.justfan.ui.screens
 
-import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -11,10 +9,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Whatshot
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -28,6 +28,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.justfan.data.model.PostEntity
+import com.example.justfan.ui.components.InlineVideoPreview
+import com.example.justfan.ui.components.ShimmerHighlightText
+import com.example.justfan.ui.components.animatedNeonBorder
+import com.example.justfan.ui.components.resolvePostThumbnailUrl
+import com.example.justfan.ui.components.resolvePostVideoUrl
+import com.example.justfan.ui.components.springPressClickable
 import com.example.justfan.ui.theme.DangerRed
 import com.example.justfan.ui.theme.GoldAccent
 
@@ -37,6 +43,7 @@ fun TrendingScreen(
     trendingPosts: List<PostEntity>,
     onPostClick: (String) -> Unit,
     onDownloadClick: (String) -> Unit = {},
+    isPaidOrLegendary: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -55,7 +62,11 @@ fun TrendingScreen(
                             modifier = Modifier.size(24.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Trending Galleries", fontWeight = FontWeight.Bold)
+                        ShimmerHighlightText(
+                            text = "Trending Galleries",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.ExtraBold
+                        )
                     }
                 }
             )
@@ -79,13 +90,25 @@ fun TrendingScreen(
 
             itemsIndexed(trendingPosts, key = { _, post -> post.id }) { index, post ->
                 val rank = index + 1
+                val videoUrl = remember(post.id, post.imageUrl, post.contentImages, post.directLinkUrl, post.linkUrl) {
+                    resolvePostVideoUrl(post)
+                }
+                val posterUrl = remember(post.id, post.imageUrl, post.contentImages) {
+                    resolvePostThumbnailUrl(post) ?: post.imageUrl
+                }
                 Card(
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
                     modifier = Modifier
                         .testTag("trending_row_$rank")
                         .fillMaxWidth()
-                        .clickable { onPostClick(post.id) }
+                        .springPressClickable(pressedScale = 0.97f) { onPostClick(post.id) }
+                        .clip(RoundedCornerShape(16.dp))
+                        .animatedNeonBorder(
+                            cornerRadius = 16.dp,
+                            borderWidth = if (rank <= 3) 1.7.dp else 1.2.dp,
+                            durationMs = if (rank <= 3) 3000 else 4400
+                        )
                 ) {
                     Row(
                         modifier = Modifier
@@ -116,15 +139,27 @@ fun TrendingScreen(
 
                         Spacer(modifier = Modifier.width(12.dp))
 
-                        // Thumbnail
-                        AsyncImage(
-                            model = post.imageUrl,
-                            contentDescription = post.title,
-                            contentScale = ContentScale.Crop,
+                        // Thumbnail or Auto-Playing Video Preview
+                        Box(
                             modifier = Modifier
                                 .size(72.dp)
                                 .clip(RoundedCornerShape(10.dp))
-                        )
+                        ) {
+                            if (!videoUrl.isNullOrBlank()) {
+                                InlineVideoPreview(
+                                    videoUrl = videoUrl,
+                                    thumbnailUrl = posterUrl,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                AsyncImage(
+                                    model = posterUrl,
+                                    contentDescription = post.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
 
                         Spacer(modifier = Modifier.width(12.dp))
 
@@ -138,10 +173,10 @@ fun TrendingScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = "By ${post.author}",
+                            ShimmerHighlightText(
+                                text = "✦ By ${post.author}",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.ExtraBold,
                                 fontSize = 11.sp
                             )
                             Spacer(modifier = Modifier.height(4.dp))

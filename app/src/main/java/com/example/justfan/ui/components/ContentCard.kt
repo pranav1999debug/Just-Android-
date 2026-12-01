@@ -39,19 +39,25 @@ fun ContentCard(
     onPostClick: () -> Unit,
     onToggleFavorite: () -> Unit,
     onDownloadClick: () -> Unit,
-    autoPlay: Boolean = false,
+    autoPlay: Boolean = true,
+    isPaidOrLegendary: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     Card(
         modifier = modifier
             .testTag("content_card_${post.id}")
             .fillMaxWidth()
+            .springPressClickable(pressedScale = 0.97f, onClick = onPostClick)
             .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onPostClick),
+            .animatedNeonBorder(
+                cornerRadius = 16.dp,
+                borderWidth = 1.5.dp,
+                durationMs = 4000
+            ),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.surfaceVariant
         ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+        elevation = CardDefaults.cardElevation(defaultElevation = 6.dp)
     ) {
         Column {
             Box(
@@ -61,13 +67,11 @@ fun ContentCard(
             ) {
                 var isPlayingInline by remember(autoPlay) { mutableStateOf(autoPlay) }
 
-                val videoUrl: String? = when {
-                    isVideoMediaUrl(post.imageUrl) -> post.imageUrl
-                    post.contentImages.any { isVideoMediaUrl(it) } -> post.contentImages.first { isVideoMediaUrl(it) }
-                    isVideoMediaUrl(post.directLinkUrl) -> post.directLinkUrl
-                    isVideoMediaUrl(post.linkUrl) -> post.linkUrl
-                    post.title.contains("video", ignoreCase = true) && post.contentImages.isNotEmpty() -> post.contentImages.first()
-                    else -> null
+                val videoUrl: String? = remember(post.id, post.imageUrl, post.contentImages, post.directLinkUrl, post.linkUrl) {
+                    resolvePostVideoUrl(post)
+                }
+                val posterUrl: String = remember(post.id, post.imageUrl, post.contentImages) {
+                    resolvePostThumbnailUrl(post) ?: post.imageUrl
                 }
                 val isVideo = videoUrl != null
 
@@ -75,7 +79,7 @@ fun ContentCard(
                     Box(modifier = Modifier.fillMaxSize()) {
                         InlineVideoPreview(
                             videoUrl = videoUrl!!,
-                            thumbnailUrl = post.imageUrl,
+                            thumbnailUrl = posterUrl,
                             modifier = Modifier.fillMaxSize()
                         )
 
@@ -212,12 +216,11 @@ fun ContentCard(
                     overflow = TextOverflow.Ellipsis
                 )
 
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(6.dp))
 
-                Text(
-                    text = "By ${post.author}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary
+                HighlightedCreatorBadge(
+                    authorName = post.author,
+                    compact = true
                 )
 
                 Spacer(modifier = Modifier.height(8.dp))

@@ -495,19 +495,40 @@ object SupabaseClient {
     }
 
     /**
-     * Fast single-request fetch of the newest posts so the Home screen renders immediately
-     * without waiting for multi-page click counts or thousands of historical rows.
+     * Verifies directly against Supabase `public.posts` that a row with [postId] exists.
+     */
+    suspend fun verifyPostExistsInPublicPosts(postId: String): Boolean = withContext(Dispatchers.IO) {
+        if (postId.isBlank()) return@withContext false
+        try {
+            val conn = openConnection("posts?select=id&id=eq.$postId&limit=1", "GET")
+            if (conn.responseCode in 200..299) {
+                val body = conn.inputStream.bufferedReader().readText()
+                conn.disconnect()
+                val arr = JSONArray(body)
+                for (i in 0 until arr.length()) {
+                    val rowId = arr.getJSONObject(i).optString("id", "").trim()
+                    if (rowId.equals(postId.trim(), ignoreCase = true)) {
+                        return@withContext true
+                    }
+                }
+                false
+            } else {
+                conn.disconnect()
+                false
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "verifyPostExistsInPublicPosts error for $postId", e)
+            false
+        }
+    }
+
+    /**
+     * Fast single-request fetch of the newest posts strictly from `public.posts` so the Home screen
+     * renders immediately and only shows posts genuinely stored in `public.posts`.
      */
     suspend fun fetchInitialPostsFast(limit: Int = 100): Result<List<PostEntity>> = withContext(Dispatchers.IO) {
         try {
-            val (adminPublished, adminDeletedIds) = fetchAdminPostsFromUploadRequests(emptyMap())
             val merged = LinkedHashMap<String, PostEntity>()
-            for ((id, p) in adminPublished) {
-                if (id !in adminDeletedIds) {
-                    merged[id] = p
-                }
-            }
-
             val endpoint = "posts?select=*&order=created_at.desc,id.desc&limit=$limit&offset=0"
             val conn = openConnection(endpoint, "GET")
             val code = conn.responseCode
@@ -517,7 +538,7 @@ object SupabaseClient {
                 val jsonArray = JSONArray(response)
                 for (i in 0 until jsonArray.length()) {
                     val post = parsePostObject(jsonArray.getJSONObject(i), emptyMap())
-                    if (post.id !in adminDeletedIds && !merged.containsKey(post.id)) {
+                    if (!merged.containsKey(post.id)) {
                         merged[post.id] = post
                     }
                 }
@@ -526,11 +547,7 @@ object SupabaseClient {
                 val errText = runCatching { conn.errorStream?.bufferedReader()?.readText().orEmpty() }.getOrDefault("")
                 conn.disconnect()
                 VersionGateManager.onPermissionOrRlsRejected(code, errText)
-                if (merged.isNotEmpty()) {
-                    Result.success(merged.values.sortedByDescending { it.createdAt })
-                } else {
-                    Result.failure(Exception("HTTP $code: $errText"))
-                }
+                Result.failure(Exception("HTTP $code: $errText"))
             }
         } catch (e: Exception) {
             Log.w(TAG, "fetchInitialPostsFast warning", e)
@@ -541,16 +558,9 @@ object SupabaseClient {
     suspend fun fetchPosts(maxTotal: Int = 25000): Result<List<PostEntity>> = withContext(Dispatchers.IO) {
         try {
             val clickCountsMap = fetchPostClickCounts(maxPages = 5)
-            val (adminPublished, adminDeletedIds) = fetchAdminPostsFromUploadRequests(clickCountsMap)
             val pageSize = 1000
             var offset = 0
             val postsById = LinkedHashMap<String, PostEntity>()
-
-            for ((id, p) in adminPublished) {
-                if (id !in adminDeletedIds) {
-                    postsById[id] = p
-                }
-            }
 
             while (postsById.size < maxTotal) {
                 val endpoint = "posts?select=*&order=created_at.desc,id.desc&limit=$pageSize&offset=$offset"
@@ -565,7 +575,7 @@ object SupabaseClient {
 
                     for (i in 0 until batchCount) {
                         val parsed = parsePostObject(jsonArray.getJSONObject(i), clickCountsMap)
-                        if (parsed.id !in adminDeletedIds && !postsById.containsKey(parsed.id)) {
+                        if (!postsById.containsKey(parsed.id)) {
                             postsById[parsed.id] = parsed
                         }
                     }
@@ -590,44 +600,99 @@ object SupabaseClient {
         }
     }
 
+    private fun extractMissingColumnName(errorMessage: String?): String? {
+        if (errorMessage.isNullOrBlank()) return null
+        val regexes = listOf(
+            Regex("""Could not find the '([^']+)' column""", RegexOption.IGNORE_CASE),
+            Regex("""column "([^"]+)" of relation "posts" does not exist""", RegexOption.IGNORE_CASE),
+            Regex("""column posts\.([a-zA-Z0-9_]+) does not exist""", RegexOption.IGNORE_CASE)
+        )
+        for (regex in regexes) {
+            val match = regex.find(errorMessage)
+            if (match != null) {
+                return match.groupValues.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
+            }
+        }
+        return null
+    }
+
     suspend fun insertPost(post: PostEntity, accessToken: String? = null): Result<Boolean> = withContext(Dispatchers.IO) {
         val effectiveToken = resolveAdminWriteToken(accessToken)
-        val payload = serializePostPayload(post, includeIdAndCreatedAt = false).apply {
+        val workingPayload = serializePostPayload(post, includeIdAndCreatedAt = false).apply {
             put("id", post.id)
         }
-        val directRes = executePost("posts", payload.toString(), effectiveToken)
-        val directOk = directRes.isSuccess && hasAffectedRows(directRes.getOrNull())
-        val ledgerOk = upsertAdminPostInUploadRequests(post, status = "published")
 
-        if (directOk || ledgerOk) {
+        var lastRes = executePost("posts", workingPayload.toString(), effectiveToken)
+        var attempts = 0
+        while (lastRes.isFailure && attempts < 6) {
+            val errMsg = lastRes.exceptionOrNull()?.message.orEmpty()
+            val missingCol = extractMissingColumnName(errMsg)
+            if (!missingCol.isNullOrBlank() && workingPayload.has(missingCol) && missingCol != "id" && missingCol != "title") {
+                workingPayload.remove(missingCol)
+                attempts++
+                lastRes = executePost("posts", workingPayload.toString(), effectiveToken)
+            } else {
+                break
+            }
+        }
+
+        val responseReturnedRows = lastRes.isSuccess && hasAffectedRows(lastRes.getOrNull())
+        val verifiedInDb = verifyPostExistsInPublicPosts(post.id)
+
+        if (responseReturnedRows || verifiedInDb) {
             Result.success(true)
         } else {
-            Result.failure(directRes.exceptionOrNull() ?: Exception("INSERT_FAILED"))
+            val errDetail = lastRes.exceptionOrNull()?.message
+                ?: "Row was not persisted in public.posts (check RLS policies or admin authentication)."
+            Result.failure(Exception("Supabase public.posts insert failed: $errDetail"))
         }
     }
 
     suspend fun updatePost(post: PostEntity, accessToken: String? = null): Result<Boolean> = withContext(Dispatchers.IO) {
         val effectiveToken = resolveAdminWriteToken(accessToken)
-        val payload = serializePostPayload(post, includeIdAndCreatedAt = false)
-        val directRes = executePatch("posts?id=eq.${post.id}", payload.toString(), effectiveToken)
-        val directOk = directRes.isSuccess && hasAffectedRows(directRes.getOrNull())
-        val ledgerOk = upsertAdminPostInUploadRequests(post, status = "published")
+        val workingPayload = serializePostPayload(post, includeIdAndCreatedAt = false)
 
-        if (directOk || ledgerOk) {
-            Result.success(true)
-        } else {
-            Result.failure(directRes.exceptionOrNull() ?: Exception("UPDATE_FAILED"))
+        var lastRes = executePatch("posts?id=eq.${post.id}", workingPayload.toString(), effectiveToken)
+        var attempts = 0
+        while (lastRes.isFailure && attempts < 6) {
+            val errMsg = lastRes.exceptionOrNull()?.message.orEmpty()
+            val missingCol = extractMissingColumnName(errMsg)
+            if (!missingCol.isNullOrBlank() && workingPayload.has(missingCol) && missingCol != "title") {
+                workingPayload.remove(missingCol)
+                attempts++
+                lastRes = executePatch("posts?id=eq.${post.id}", workingPayload.toString(), effectiveToken)
+            } else {
+                break
+            }
         }
+
+        val patchAffectedRows = lastRes.isSuccess && hasAffectedRows(lastRes.getOrNull())
+        if (patchAffectedRows) {
+            return@withContext Result.success(true)
+        }
+
+        // If the post did not exist yet in public.posts when updating, attempt direct insert into public.posts and verify
+        val existsInPublicPosts = verifyPostExistsInPublicPosts(post.id)
+        if (!existsInPublicPosts) {
+            val insertRes = insertPost(post, effectiveToken)
+            if (insertRes.isSuccess) {
+                return@withContext Result.success(true)
+            }
+        }
+
+        val errDetail = lastRes.exceptionOrNull()?.message
+            ?: "Row update affected 0 rows in public.posts (post not found or RLS blocked update)."
+        Result.failure(Exception("Supabase public.posts update failed: $errDetail"))
     }
 
     suspend fun deletePost(postId: String, accessToken: String? = null): Result<Boolean> = withContext(Dispatchers.IO) {
         val effectiveToken = resolveAdminWriteToken(accessToken)
         val directRes = executeDelete("posts?id=eq.$postId", effectiveToken)
-        val ledgerOk = markAdminPostDeletedInUploadRequests(postId)
-        if (directRes.getOrDefault(false) || ledgerOk) {
+        val stillExists = verifyPostExistsInPublicPosts(postId)
+        if (directRes.getOrDefault(false) && !stillExists) {
             Result.success(true)
         } else {
-            Result.failure(directRes.exceptionOrNull() ?: Exception("DELETE_FAILED"))
+            Result.failure(directRes.exceptionOrNull() ?: Exception("Supabase public.posts delete failed"))
         }
     }
 

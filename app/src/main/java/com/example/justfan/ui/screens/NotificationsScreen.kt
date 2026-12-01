@@ -31,9 +31,13 @@ import kotlinx.coroutines.launch
 fun NotificationsScreen(
     activities: List<ActivityEntity>,
     onSelectPost: (String) -> Unit,
+    unreadIds: Set<String> = emptySet(),
+    onMarkAllRead: () -> Unit = {},
+    onNavigateToRequests: () -> Unit = {},
+    onNavigateToAdmin: () -> Unit = {},
+    onOpenSupportChat: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val dateFormat = remember { SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()) }
     val permissionGranted by OneSignalManager.permissionGranted.collectAsState()
@@ -51,7 +55,30 @@ fun NotificationsScreen(
                             modifier = Modifier.size(24.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Activity & Push Alerts", fontWeight = FontWeight.Bold)
+                        Text("Activity & Push Alerts", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                    }
+                },
+                actions = {
+                    TextButton(
+                        onClick = {
+                            onMarkAllRead()
+                            statusBanner = "All notifications marked as read ✓"
+                        },
+                        modifier = Modifier.testTag("mark_all_notifications_read_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.DoneAll,
+                            contentDescription = "Mark All Read",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Mark All Read",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
                     }
                 }
             )
@@ -91,7 +118,7 @@ fun NotificationsScreen(
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = "OneSignal Push v5 Active",
+                                    text = "OneSignal v5 + Supabase Live Sync",
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 14.sp
                                 )
@@ -111,7 +138,7 @@ fun NotificationsScreen(
                         }
 
                         Text(
-                            text = "Active Triggers: New Post (new_post) • New Request (new_request) • New Payment (new_payment)",
+                            text = "Real-time alerts for new requests, payment proofs, comments, support messages, new users, and posts.",
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -175,14 +202,39 @@ fun NotificationsScreen(
                 }
             } else {
                 items(activities, key = { it.id }) { act ->
+                    val isNewlyArrived = act.id in unreadIds
+                    val isClickable = !act.targetPostId.isNullOrBlank() ||
+                        act.type in setOf(
+                            "new_request",
+                            "request_status",
+                            "request_delivered",
+                            "new_payment",
+                            "new_user",
+                            "support_chat",
+                            "new_comment",
+                            "post_created",
+                            "post_edited"
+                        )
+
                     Card(
                         shape = RoundedCornerShape(12.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (isNewlyArrived) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            }
+                        ),
                         modifier = Modifier
                             .testTag("activity_item_${act.id}")
                             .fillMaxWidth()
-                            .clickable(enabled = !act.targetPostId.isNullOrBlank()) {
-                                act.targetPostId?.let(onSelectPost)
+                            .clickable(enabled = isClickable) {
+                                when {
+                                    !act.targetPostId.isNullOrBlank() -> onSelectPost(act.targetPostId)
+                                    act.type == "new_request" || act.type == "request_status" || act.type == "request_delivered" -> onNavigateToRequests()
+                                    act.type == "new_payment" || act.type == "new_user" -> onNavigateToAdmin()
+                                    act.type == "support_chat" -> onOpenSupportChat()
+                                }
                             }
                     ) {
                         Row(
@@ -193,10 +245,11 @@ fun NotificationsScreen(
                         ) {
                             Surface(
                                 color = when (act.type) {
-                                    "request_delivered" -> SuccessGreen.copy(alpha = 0.2f)
-                                    "post_created" -> MaterialTheme.colorScheme.primaryContainer
-                                    "new_request" -> MaterialTheme.colorScheme.secondaryContainer
+                                    "request_delivered", "request_status" -> SuccessGreen.copy(alpha = 0.2f)
+                                    "post_created", "post_edited" -> MaterialTheme.colorScheme.primaryContainer
+                                    "new_request" -> Color(0xFFEF4444).copy(alpha = 0.2f)
                                     "new_payment" -> GoldAccent.copy(alpha = 0.25f)
+                                    "new_comment", "support_chat" -> MaterialTheme.colorScheme.secondaryContainer
                                     else -> GoldAccent.copy(alpha = 0.2f)
                                 },
                                 shape = CircleShape,
@@ -205,18 +258,22 @@ fun NotificationsScreen(
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         imageVector = when (act.type) {
-                                            "request_delivered" -> Icons.Default.CheckCircle
-                                            "post_created" -> Icons.Default.PhotoLibrary
+                                            "request_delivered", "request_status" -> Icons.Default.CheckCircle
+                                            "post_created", "post_edited" -> Icons.Default.PhotoLibrary
                                             "new_request" -> Icons.Default.MarkEmailUnread
                                             "new_payment" -> Icons.Default.WorkspacePremium
+                                            "new_comment" -> Icons.Default.Forum
+                                            "support_chat" -> Icons.Default.SupportAgent
+                                            "new_user" -> Icons.Default.PersonAdd
                                             else -> Icons.Default.Notifications
                                         },
                                         contentDescription = null,
                                         tint = when (act.type) {
-                                            "request_delivered" -> SuccessGreen
-                                            "post_created" -> MaterialTheme.colorScheme.primary
-                                            "new_request" -> MaterialTheme.colorScheme.secondary
+                                            "request_delivered", "request_status" -> SuccessGreen
+                                            "post_created", "post_edited" -> MaterialTheme.colorScheme.primary
+                                            "new_request" -> Color(0xFFEF4444)
                                             "new_payment" -> GoldAccent
+                                            "new_comment", "support_chat" -> MaterialTheme.colorScheme.secondary
                                             else -> GoldAccent
                                         },
                                         modifier = Modifier.size(20.dp)
@@ -227,11 +284,33 @@ fun NotificationsScreen(
                             Spacer(modifier = Modifier.width(12.dp))
 
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = act.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = act.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (isNewlyArrived) {
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Surface(
+                                            color = Color(0xFFEF4444),
+                                            shape = RoundedCornerShape(6.dp)
+                                        ) {
+                                            Text(
+                                                text = "NEW",
+                                                color = Color.White,
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
                                 if (!act.body.isNullOrBlank()) {
                                     Spacer(modifier = Modifier.height(2.dp))
                                     Text(

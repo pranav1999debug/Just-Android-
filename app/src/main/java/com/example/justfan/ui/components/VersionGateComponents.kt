@@ -1,16 +1,12 @@
 package com.example.justfan.ui.components
 
 import android.app.Activity
-import android.app.DownloadManager
-import android.content.Context
-import android.content.Intent
-import android.database.Cursor
-import android.net.Uri
-import android.os.Environment
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -19,6 +15,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -41,6 +38,8 @@ import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -54,14 +53,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -73,108 +68,16 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.justfan.R
 import com.example.justfan.data.remote.AppConfig
 import com.example.justfan.data.remote.AppVersionConfig
 import com.example.justfan.data.remote.VersionGateManager
-import kotlinx.coroutines.delay
+import com.example.justfan.util.TelegramInAppUpdater
+import com.example.justfan.util.TelegramUpdateState
 import kotlinx.coroutines.launch
-import java.util.Locale
-
-private fun openExternalUpdateUrl(context: Context, updateUrl: String) {
-    val safeUrl = updateUrl.trim().ifBlank { AppVersionConfig.DEFAULT_UPDATE_URL }
-    runCatching {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).apply {
-            addCategory(Intent.CATEGORY_BROWSABLE)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        context.startActivity(intent)
-    }
-}
-
-private fun enqueueInAppApkDownload(
-    context: Context,
-    updateUrl: String,
-    versionLabel: String
-): Long {
-    val safeUrl = updateUrl.trim().ifBlank { AppVersionConfig.DEFAULT_UPDATE_URL }
-    val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
-    if (dm == null) {
-        openExternalUpdateUrl(context, safeUrl)
-        return -1L
-    }
-    return try {
-        val fileName = "JustFan_v${versionLabel}_update.apk"
-        val request = DownloadManager.Request(Uri.parse(safeUrl)).apply {
-            setTitle("JustFan v$versionLabel Update")
-            setDescription("Downloading latest JustFan APK update...")
-            setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-            setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, fileName)
-            setMimeType("application/vnd.android.package-archive")
-            setAllowedOverMetered(true)
-            setAllowedOverRoaming(true)
-        }
-        val id = dm.enqueue(request)
-        Toast.makeText(
-            context,
-            "Downloading JustFan v$versionLabel APK...",
-            Toast.LENGTH_SHORT
-        ).show()
-        id
-    } catch (e: Exception) {
-        openExternalUpdateUrl(context, safeUrl)
-        -1L
-    }
-}
-
-private fun launchDownloadedApkInstaller(
-    context: Context,
-    downloadId: Long,
-    fallbackUrl: String
-) {
-    val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
-    val apkUri = if (dm != null && downloadId > 0L) {
-        runCatching { dm.getUriForDownloadedFile(downloadId) }.getOrNull()
-    } else null
-
-    if (apkUri != null) {
-        val openedApk = runCatching {
-            val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(apkUri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(installIntent)
-            true
-        }.getOrDefault(false)
-        if (openedApk) return
-    }
-
-    val openedDownloads = runCatching {
-        val downloadsIntent = Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        context.startActivity(downloadsIntent)
-        Toast.makeText(
-            context,
-            "Tap the downloaded JustFan APK in Downloads to install.",
-            Toast.LENGTH_LONG
-        ).show()
-        true
-    }.getOrDefault(false)
-
-    if (!openedDownloads) {
-        openExternalUpdateUrl(context, fallbackUrl)
-    }
-}
-
-private fun formatMegabytes(bytes: Long): String {
-    if (bytes <= 0L) return "0.0 MB"
-    val mb = bytes.toDouble() / (1024.0 * 1024.0)
-    return String.format(Locale.US, "%.1f MB", mb)
-}
 
 /**
  * Shown on initial launch before the login screen or any other screen loads
@@ -230,78 +133,22 @@ fun VersionGateCheckingScreen() {
 /**
  * Full-screen non-dismissible Update Required page shown when `APP_VERSION < min_version`
  * or when the database requires a newer version.
- * - Blocks all access to database contents on previous versions.
- * - Cannot be dismissed; Android Back button exits the app instead.
- * - Provides in-app APK download with live progress tracking and automatic installer launch,
- *   plus an external browser fallback button.
+ * Uses [TelegramInAppUpdater] to stream the APK into internal cache, verify its signing certificate
+ * and versionCode before installing, and launch an in-place upgrade via FileProvider without
+ * clearing app data.
  */
 @Composable
 fun UpdateRequiredScreen(config: AppConfig) {
     val context = LocalContext.current
     val activity = context as? Activity
     val coroutineScope = rememberCoroutineScope()
+    val updaterState by TelegramInAppUpdater.state.collectAsState()
 
     val latestVersionNumber = maxOf(config.latestVersion, config.minVersion)
     val latestVersionDisplay = config.latestVersionName.ifBlank { "$latestVersionNumber.0" }
 
-    var activeDownloadId by remember { mutableLongStateOf(-1L) }
-    var isDownloading by remember { mutableStateOf(false) }
-    var isDownloadComplete by remember { mutableStateOf(false) }
-    var downloadProgress by remember { mutableFloatStateOf(0f) }
-    var downloadedBytes by remember { mutableLongStateOf(0L) }
-    var totalBytes by remember { mutableLongStateOf(0L) }
-    var statusText by remember { mutableStateOf<String?>(null) }
-
-    // Poll DownloadManager while an in-app APK download is active
-    LaunchedEffect(activeDownloadId) {
-        if (activeDownloadId <= 0L) return@LaunchedEffect
-        val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
-            ?: return@LaunchedEffect
-
-        while (isDownloading) {
-            var cursor: Cursor? = null
-            try {
-                cursor = dm.query(DownloadManager.Query().setFilterById(activeDownloadId))
-                if (cursor != null && cursor.moveToFirst()) {
-                    val statusIdx = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS)
-                    val downIdx = cursor.getColumnIndex(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
-                    val totalIdx = cursor.getColumnIndex(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
-
-                    val status = if (statusIdx >= 0) cursor.getInt(statusIdx) else DownloadManager.STATUS_RUNNING
-                    val down = if (downIdx >= 0) cursor.getLong(downIdx) else 0L
-                    val total = if (totalIdx >= 0) cursor.getLong(totalIdx) else -1L
-
-                    downloadedBytes = down
-                    totalBytes = total
-                    if (total > 0L) {
-                        downloadProgress = (down.toFloat() / total.toFloat()).coerceIn(0f, 1f)
-                    }
-
-                    when (status) {
-                        DownloadManager.STATUS_SUCCESSFUL -> {
-                            downloadProgress = 1f
-                            isDownloading = false
-                            isDownloadComplete = true
-                            statusText = "Download complete! Launching installer..."
-                            launchDownloadedApkInstaller(context, activeDownloadId, config.updateUrl)
-                        }
-                        DownloadManager.STATUS_FAILED -> {
-                            isDownloading = false
-                            statusText = "Direct download interrupted. Opening in browser..."
-                            openExternalUpdateUrl(context, config.updateUrl)
-                        }
-                    }
-                } else {
-                    isDownloading = false
-                }
-            } catch (_: Exception) {
-                isDownloading = false
-            } finally {
-                cursor?.close()
-            }
-            delay(250L)
-        }
-    }
+    val isDownloading = updaterState is TelegramUpdateState.Downloading ||
+        updaterState is TelegramUpdateState.Verifying
 
     // Android back button must not close the Update Required screen; exit the app instead.
     BackHandler(enabled = true) {
@@ -367,13 +214,40 @@ fun UpdateRequiredScreen(config: AppConfig) {
                 Spacer(modifier = Modifier.height(18.dp))
 
                 Text(
-                    text = "Update Required",
+                    text = "In-Place Update Available",
                     style = MaterialTheme.typography.headlineSmall,
                     fontWeight = FontWeight.ExtraBold,
                     color = MaterialTheme.colorScheme.onSurface,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.testTag("update_required_title")
                 )
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color(0xFF10B981).copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.45f))
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.VerifiedUser,
+                            contentDescription = "Preserves Data",
+                            tint = Color(0xFF10B981),
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "Telegram-Style In-Place Install • Keeps All Data & Login",
+                            color = Color(0xFF10B981),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
 
                 Spacer(modifier = Modifier.height(10.dp))
 
@@ -386,7 +260,7 @@ fun UpdateRequiredScreen(config: AppConfig) {
                     modifier = Modifier.testTag("update_required_message")
                 )
 
-                Spacer(modifier = Modifier.height(18.dp))
+                Spacer(modifier = Modifier.height(16.dp))
 
                 // Installed vs. Latest Database version numbers
                 Surface(
@@ -431,7 +305,7 @@ fun UpdateRequiredScreen(config: AppConfig) {
 
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(
-                                text = "Database Version",
+                                text = "New Package",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -446,10 +320,11 @@ fun UpdateRequiredScreen(config: AppConfig) {
                     }
                 }
 
-                // In-app APK Download Progress Section
+                // Live Download / Verification Status Block
                 AnimatedVisibility(
-                    visible = isDownloading || isDownloadComplete || statusText != null,
-                    enter = fadeIn()
+                    visible = updaterState !is TelegramUpdateState.Idle,
+                    enter = fadeIn() + expandVertically(),
+                    exit = fadeOut() + shrinkVertically()
                 ) {
                     Column(
                         modifier = Modifier
@@ -457,69 +332,136 @@ fun UpdateRequiredScreen(config: AppConfig) {
                             .padding(top = 16.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        if (isDownloading) {
-                            if (totalBytes > 0L) {
+                        when (val st = updaterState) {
+                            is TelegramUpdateState.Downloading -> {
+                                if (st.totalBytes > 0L) {
+                                    LinearProgressIndicator(
+                                        progress = { st.progress },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(8.dp)
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .testTag("update_download_progress_bar")
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = "Streaming package to cache: ${(st.progress * 100).toInt()}% (${TelegramInAppUpdater.formatMegabytes(st.downloadedBytes)} / ${TelegramInAppUpdater.formatMegabytes(st.totalBytes)})",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                } else {
+                                    LinearProgressIndicator(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(8.dp)
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .testTag("update_download_progress_bar")
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = "Streaming package (${TelegramInAppUpdater.formatMegabytes(st.downloadedBytes)})...",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                            is TelegramUpdateState.Verifying -> {
                                 LinearProgressIndicator(
-                                    progress = { downloadProgress },
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(8.dp)
                                         .clip(RoundedCornerShape(4.dp))
-                                        .testTag("update_download_progress_bar")
                                 )
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Text(
-                                    text = "Downloading APK: ${(downloadProgress * 100).toInt()}% (${formatMegabytes(downloadedBytes)} / ${formatMegabytes(totalBytes)})",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            } else {
-                                LinearProgressIndicator(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(8.dp)
-                                        .clip(RoundedCornerShape(4.dp))
-                                        .testTag("update_download_progress_bar")
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = "Downloading APK (${formatMegabytes(downloadedBytes)})...",
+                                    text = "Verifying APK signature & package compatibility...",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.primary,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
-                        } else if (!statusText.isNullOrBlank()) {
-                            Text(
-                                text = statusText!!,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.Center
-                            )
+                            is TelegramUpdateState.ReadyToInstall -> {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = Color(0xFF10B981).copy(alpha = 0.14f),
+                                    border = BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.4f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = st.verification.summaryMessage,
+                                        color = Color(0xFF10B981),
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
+                            }
+                            is TelegramUpdateState.ConflictDetected -> {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = Color(0xFFF59E0B).copy(alpha = 0.15f),
+                                    border = BorderStroke(1.dp, Color(0xFFF59E0B).copy(alpha = 0.45f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(10.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally
+                                    ) {
+                                        Text(
+                                            text = st.verification.summaryMessage,
+                                            color = Color(0xFFFBBF24),
+                                            fontSize = 11.sp,
+                                            lineHeight = 16.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
+                                }
+                            }
+                            is TelegramUpdateState.Error -> {
+                                Text(
+                                    text = st.message,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.error,
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                            TelegramUpdateState.Idle -> {}
                         }
                     }
                 }
 
                 Spacer(modifier = Modifier.height(20.dp))
 
-                // Primary In-App Download & Install Button
+                // Primary In-App Download & In-Place Install Button
                 Button(
                     onClick = {
-                        if (isDownloadComplete && activeDownloadId > 0L) {
-                            launchDownloadedApkInstaller(context, activeDownloadId, config.updateUrl)
-                        } else if (!isDownloading) {
-                            val id = enqueueInAppApkDownload(
-                                context = context,
-                                updateUrl = config.updateUrl,
-                                versionLabel = latestVersionDisplay
-                            )
-                            if (id > 0L) {
-                                activeDownloadId = id
-                                isDownloadComplete = false
-                                isDownloading = true
-                                statusText = null
+                        when (val st = updaterState) {
+                            is TelegramUpdateState.ReadyToInstall -> {
+                                TelegramInAppUpdater.installApkInPlace(
+                                    context = context,
+                                    apkFile = st.apkFile,
+                                    fallbackUrl = config.updateUrl
+                                )
+                            }
+                            is TelegramUpdateState.ConflictDetected -> {
+                                TelegramInAppUpdater.installApkInPlace(
+                                    context = context,
+                                    apkFile = st.apkFile,
+                                    fallbackUrl = config.updateUrl
+                                )
+                            }
+                            else -> {
+                                TelegramInAppUpdater.startDownloadAndInstall(
+                                    context = context,
+                                    updateUrl = config.updateUrl,
+                                    versionLabel = latestVersionDisplay,
+                                    autoLaunchInstallerOnReady = true
+                                )
                             }
                         }
                     },
@@ -535,16 +477,22 @@ fun UpdateRequiredScreen(config: AppConfig) {
                         .testTag("download_update_button")
                 ) {
                     Icon(
-                        imageVector = if (isDownloadComplete) Icons.Default.CheckCircle else Icons.Default.Download,
+                        imageVector = when (updaterState) {
+                            is TelegramUpdateState.ReadyToInstall -> Icons.Default.CheckCircle
+                            is TelegramUpdateState.ConflictDetected -> Icons.Default.WarningAmber
+                            else -> Icons.Default.Download
+                        },
                         contentDescription = "Download Update",
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     Text(
-                        text = when {
-                            isDownloading -> "Downloading Update..."
-                            isDownloadComplete -> "Install Downloaded Update (v$latestVersionDisplay)"
-                            else -> "Download & Install Update (v$latestVersionDisplay)"
+                        text = when (updaterState) {
+                            is TelegramUpdateState.Downloading -> "Streaming Update Package..."
+                            is TelegramUpdateState.Verifying -> "Verifying Package..."
+                            is TelegramUpdateState.ReadyToInstall -> "Install In-Place Now (v$latestVersionDisplay)"
+                            is TelegramUpdateState.ConflictDetected -> "Launch Installer Anyway"
+                            else -> "Download & Install In-Place (v$latestVersionDisplay)"
                         },
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold
@@ -559,7 +507,9 @@ fun UpdateRequiredScreen(config: AppConfig) {
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedButton(
-                        onClick = { openExternalUpdateUrl(context, config.updateUrl) },
+                        onClick = {
+                            TelegramInAppUpdater.openExternalDownloadFallback(context, config.updateUrl)
+                        },
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .weight(1f)
@@ -576,8 +526,9 @@ fun UpdateRequiredScreen(config: AppConfig) {
 
                     OutlinedButton(
                         onClick = {
+                            TelegramInAppUpdater.resetState()
                             coroutineScope.launch {
-                                VersionGateManager.checkVersionGate()
+                                VersionGateManager.checkVersionGate(checkGitHubRelease = true)
                             }
                         },
                         shape = RoundedCornerShape(12.dp),
@@ -594,7 +545,7 @@ fun UpdateRequiredScreen(config: AppConfig) {
                 Spacer(modifier = Modifier.height(12.dp))
 
                 Text(
-                    text = "Download, open the file, and tap Install. If asked, allow installs from this source.",
+                    text = "Streams the new package into private app cache, verifies the signing certificate, and updates in-place without clearing your data.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
                     textAlign = TextAlign.Center,
@@ -607,99 +558,279 @@ fun UpdateRequiredScreen(config: AppConfig) {
 }
 
 /**
- * Dismissible "New version available" banner shown when `min_version <= APP_VERSION < latest_version`.
+ * Compact Telegram-style in-app update bar shown at the top/bottom of the screen whenever
+ * a new package is available or when the user checks for updates.
+ *
+ * - Streams the APK directly into `context.cacheDir/updates/` with live byte progress.
+ * - Pre-verifies the downloaded APK's package name, versionCode, and SHA-256 certificate fingerprint.
+ * - Installs in-place via [FileProvider] without clearing app data.
  */
 @Composable
 fun UpdateAvailableBanner(
     config: AppConfig,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val versionDisplay = config.latestVersionName.ifBlank { "${config.latestVersion}.0" }
+    val updaterState by TelegramInAppUpdater.state.collectAsState()
+
+    val versionDisplay = config.latestVersionName
+        .ifBlank { "${maxOf(config.latestVersion, AppVersionConfig.APP_VERSION)}.0" }
+    val tagDisplay = config.releaseTag.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()
 
     Surface(
-        color = MaterialTheme.colorScheme.primaryContainer,
-        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-        tonalElevation = 8.dp,
-        shadowElevation = 6.dp,
-        shape = RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp),
-        modifier = Modifier
+        color = Color(0xFF0F172A),
+        contentColor = Color.White,
+        tonalElevation = 10.dp,
+        shadowElevation = 10.dp,
+        border = BorderStroke(1.dp, Color(0xFF38BDF8).copy(alpha = 0.35f)),
+        shape = RoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp),
+        modifier = modifier
             .fillMaxWidth()
             .statusBarsPadding()
             .testTag("update_available_banner")
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+                .padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.weight(1f)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f),
-                    modifier = Modifier.size(36.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.SystemUpdate,
-                            contentDescription = "New version available",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
+                    Surface(
+                        shape = CircleShape,
+                        color = when (updaterState) {
+                            is TelegramUpdateState.ReadyToInstall -> Color(0xFF10B981).copy(alpha = 0.2f)
+                            is TelegramUpdateState.ConflictDetected -> Color(0xFFF59E0B).copy(alpha = 0.2f)
+                            else -> Color(0xFF38BDF8).copy(alpha = 0.18f)
+                        },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = when (updaterState) {
+                                    is TelegramUpdateState.ReadyToInstall -> Icons.Default.VerifiedUser
+                                    is TelegramUpdateState.ConflictDetected -> Icons.Default.WarningAmber
+                                    else -> Icons.Default.SystemUpdate
+                                },
+                                contentDescription = "Telegram Updater",
+                                tint = when (updaterState) {
+                                    is TelegramUpdateState.ReadyToInstall -> Color(0xFF10B981)
+                                    is TelegramUpdateState.ConflictDetected -> Color(0xFFFBBF24)
+                                    else -> Color(0xFF38BDF8)
+                                },
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(10.dp))
+
+                    Column {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = when (updaterState) {
+                                    is TelegramUpdateState.Downloading -> "Downloading JustFan v$versionDisplay..."
+                                    is TelegramUpdateState.Verifying -> "Verifying Package Signature..."
+                                    is TelegramUpdateState.ReadyToInstall -> "Update Ready (v$versionDisplay)"
+                                    is TelegramUpdateState.ConflictDetected -> "Package Check (v$versionDisplay)"
+                                    is TelegramUpdateState.Error -> "Update Download Interrupted"
+                                    TelegramUpdateState.Idle -> "JustFan v$versionDisplay Package Ready$tagDisplay"
+                                },
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        Text(
+                            text = when (val st = updaterState) {
+                                is TelegramUpdateState.Downloading -> {
+                                    if (st.totalBytes > 0L) {
+                                        "${(st.progress * 100).toInt()}% • ${TelegramInAppUpdater.formatMegabytes(st.downloadedBytes)} / ${TelegramInAppUpdater.formatMegabytes(st.totalBytes)} • Keeps all data"
+                                    } else {
+                                        "${TelegramInAppUpdater.formatMegabytes(st.downloadedBytes)} streamed • Keeps all data"
+                                    }
+                                }
+                                is TelegramUpdateState.Verifying -> "Checking package signature & version code..."
+                                is TelegramUpdateState.ReadyToInstall -> st.verification.summaryMessage
+                                is TelegramUpdateState.ConflictDetected -> st.verification.summaryMessage
+                                is TelegramUpdateState.Error -> st.message
+                                TelegramUpdateState.Idle -> "Telegram-style in-place update • Installs without clearing app data"
+                            },
+                            fontSize = 11.sp,
+                            color = when (updaterState) {
+                                is TelegramUpdateState.ReadyToInstall -> Color(0xFF34D399)
+                                is TelegramUpdateState.ConflictDetected -> Color(0xFFFBBF24)
+                                is TelegramUpdateState.Error -> Color(0xFFF87171)
+                                else -> Color(0xFF94A3B8)
+                            },
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
-                Spacer(modifier = Modifier.width(12.dp))
-                Column {
-                    Text(
-                        text = "New version available (v$versionDisplay)",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = config.updateMessage.ifBlank { "Tap Update to download & install the latest APK." },
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 1
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                when (val st = updaterState) {
+                    is TelegramUpdateState.Downloading -> {
+                        OutlinedButton(
+                            onClick = { TelegramInAppUpdater.cancelDownload() },
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.height(34.dp)
+                        ) {
+                            Text("Cancel", fontSize = 11.sp, color = Color.White)
+                        }
+                    }
+                    is TelegramUpdateState.Verifying -> {
+                        CircularProgressIndicator(
+                            color = Color(0xFF38BDF8),
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    is TelegramUpdateState.ReadyToInstall -> {
+                        Button(
+                            onClick = {
+                                TelegramInAppUpdater.installApkInPlace(
+                                    context = context,
+                                    apkFile = st.apkFile,
+                                    fallbackUrl = config.updateUrl
+                                )
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF10B981),
+                                contentColor = Color.Black
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .height(36.dp)
+                                .testTag("banner_update_button")
+                        ) {
+                            Text(
+                                text = "Install Now",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                    }
+                    is TelegramUpdateState.ConflictDetected -> {
+                        Button(
+                            onClick = {
+                                TelegramInAppUpdater.installApkInPlace(
+                                    context = context,
+                                    apkFile = st.apkFile,
+                                    fallbackUrl = config.updateUrl
+                                )
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFFF59E0B),
+                                contentColor = Color.Black
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .height(36.dp)
+                                .testTag("banner_update_button")
+                        ) {
+                            Text(
+                                text = "Install",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                    }
+                    else -> {
+                        Button(
+                            onClick = {
+                                TelegramInAppUpdater.startDownloadAndInstall(
+                                    context = context,
+                                    updateUrl = config.updateUrl,
+                                    versionLabel = versionDisplay,
+                                    autoLaunchInstallerOnReady = true
+                                )
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF38BDF8),
+                                contentColor = Color(0xFF0F172A)
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            modifier = Modifier
+                                .height(36.dp)
+                                .testTag("banner_update_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Download,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = if (updaterState is TelegramUpdateState.Error) "Retry" else "Update",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                    }
+                }
+
+                IconButton(
+                    onClick = {
+                        TelegramInAppUpdater.cancelDownload()
+                        onDismiss()
+                    },
+                    modifier = Modifier
+                        .size(32.dp)
+                        .testTag("banner_dismiss_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Dismiss update banner",
+                        tint = Color.White.copy(alpha = 0.7f),
+                        modifier = Modifier.size(16.dp)
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.width(8.dp))
-
-            Button(
-                onClick = {
-                    enqueueInAppApkDownload(
-                        context = context,
-                        updateUrl = config.updateUrl,
-                        versionLabel = versionDisplay
+            if (updaterState is TelegramUpdateState.Downloading) {
+                val dl = updaterState as TelegramUpdateState.Downloading
+                Spacer(modifier = Modifier.height(8.dp))
+                if (dl.totalBytes > 0L) {
+                    LinearProgressIndicator(
+                        progress = { dl.progress },
+                        color = Color(0xFF38BDF8),
+                        trackColor = Color.White.copy(alpha = 0.12f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(999.dp))
                     )
-                },
-                shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                ),
-                modifier = Modifier.testTag("banner_update_button")
-            ) {
-                Text(
-                    text = "Update",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-
-            IconButton(
-                onClick = onDismiss,
-                modifier = Modifier.testTag("banner_dismiss_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Close,
-                    contentDescription = "Dismiss update banner"
-                )
+                } else {
+                    LinearProgressIndicator(
+                        color = Color(0xFF38BDF8),
+                        trackColor = Color.White.copy(alpha = 0.12f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                    )
+                }
             }
         }
     }

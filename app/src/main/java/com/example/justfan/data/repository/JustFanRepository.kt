@@ -25,10 +25,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.util.UUID
@@ -92,6 +94,7 @@ class JustFanRepository(private val context: Context) {
                 syncUserDataOnLogin(current)
             }
         }
+        startRealtimeActivityPollingLoop()
     }
 
     private fun loadProfileFromPrefs(): UserProfile {
@@ -443,10 +446,361 @@ class JustFanRepository(private val context: Context) {
                     }
                 }
             }
+            reconcileAndAlertNewRemoteActivities()
         } catch (e: Exception) {
             Log.e("JustFanRepository", "syncData error", e)
         } finally {
             _isRefreshing.value = false
+        }
+    }
+
+    private fun startRealtimeActivityPollingLoop() {
+        scope.launch {
+            delay(15_000L)
+            while (isActive) {
+                try {
+                    val gateState = VersionGateManager.state.value
+                    if (gateState !is VersionGateState.UpdateRequired) {
+                        // Poll requests, comments, support messages, profiles, and latest posts from Supabase
+                        val reqRes = SupabaseClient.fetchRequests()
+                        if (reqRes.isSuccess) {
+                            val remoteReqs = reqRes.getOrNull().orEmpty()
+                            if (remoteReqs.isNotEmpty()) {
+                                val remoteIds = remoteReqs.map { it.id }.toSet()
+                                requestDao.getAllRequestsList().forEach { localReq ->
+                                    if (localReq.id !in remoteIds) {
+                                        requestDao.deleteRequest(localReq.id)
+                                    }
+                                }
+                                requestDao.insertRequests(remoteReqs)
+                            }
+                        }
+
+                        refreshComments()
+                        refreshSupportMessages()
+
+                        if (isCurrentUserAdmin()) {
+                            val profRes = SupabaseClient.fetchProfiles()
+                            if (profRes.isSuccess) {
+                                val remoteUsers = profRes.getOrNull().orEmpty()
+                                if (remoteUsers.isNotEmpty()) {
+                                    userDao.insertUsers(remoteUsers)
+                                }
+                            }
+                        }
+
+                        val fastPostsRes = SupabaseClient.fetchInitialPostsFast(30)
+                        if (fastPostsRes.isSuccess) {
+                            val fastPosts = fastPostsRes.getOrNull().orEmpty()
+                            if (fastPosts.isNotEmpty()) {
+                                val existingMap = postDao.getAllPostsList().associateBy { it.id }
+                                val merged = fastPosts.map { remote ->
+                                    val local = existingMap[remote.id]
+                                    if (local != null && local.clicksCount > remote.clicksCount) {
+                                        remote.copy(clicksCount = local.clicksCount)
+                                    } else {
+                                        remote
+                                    }
+                                }
+                                postDao.insertPosts(merged)
+                            }
+                        }
+
+                        reconcileAndAlertNewRemoteActivities()
+                    }
+                } catch (e: Exception) {
+                    Log.w("JustFanRepository", "Realtime activity poll warning: ${e.message}")
+                }
+                delay(20_000L)
+            }
+        }
+    }
+
+    private suspend fun reconcileAndAlertNewRemoteActivities() {
+        try {
+            val allRequestsList = requestDao.getAllRequestsList().sortedByDescending { it.createdAt }
+            val allCommentsList = commentDao.getAllCommentsList().sortedByDescending { it.createdAt }
+            val allSupportList = _supportMessages.value.sortedByDescending { it.createdAt }
+            val allUsersList = userDao.getAllUsersList().sortedByDescending { it.joinedAt }
+            val allPostsList = postDao.getAllPostsList().sortedByDescending { it.createdAt }
+
+            val isAdmin = isCurrentUserAdmin()
+            val currentProfile = _userProfile.value
+            val now = System.currentTimeMillis()
+            val recentWindowMs = 48L * 60L * 60L * 1000L // 48 hours
+
+            if (!OneSignalManager.isActivityBaselineInitialized(context)) {
+                val initialAlerted = mutableListOf<String>()
+                val initialSeen = mutableListOf<String>()
+
+                // Mark historical posts (>24h old) as seen & alerted so the badge reflects fresh/pending items
+                allPostsList.forEach { p ->
+                    val id = "post_${p.id}"
+                    initialAlerted.add(id)
+                    if (now - p.createdAt > 24L * 60L * 60L * 1000L) {
+                        initialSeen.add(id)
+                    }
+                }
+
+                // Mark older comments & support messages as seen, keep recent 24h unread
+                allCommentsList.forEach { c ->
+                    val id = "comment_${c.id}"
+                    initialAlerted.add(id)
+                    if (now - c.createdAt > 24L * 60L * 60L * 1000L) {
+                        initialSeen.add(id)
+                    }
+                }
+                allSupportList.forEach { m ->
+                    val id = "support_${m.id}"
+                    initialAlerted.add(id)
+                    if (now - m.createdAt > 24L * 60L * 60L * 1000L) {
+                        initialSeen.add(id)
+                    }
+                }
+                allUsersList.forEach { u ->
+                    val id = "user_${u.id}"
+                    initialAlerted.add(id)
+                    if (now - u.joinedAt > 24L * 60L * 60L * 1000L) {
+                        initialSeen.add(id)
+                    }
+                }
+
+                // For Requests: keep all pending requests UNSEEN so Admin immediately sees the missed request count on the bell icon!
+                // Also fire a local system tray notification for the newest pending request if created within the last 48 hours.
+                var newestPendingAlerted = false
+                allRequestsList.forEach { req ->
+                    val id = "req_${req.id}"
+                    val isPending = req.status.equals("pending", ignoreCase = true)
+                    val isRecent = (now - req.createdAt) <= recentWindowMs
+                    if (!isPending && !isRecent) {
+                        initialSeen.add(id)
+                    }
+                    if (isAdmin && isPending && isRecent && !newestPendingAlerted) {
+                        newestPendingAlerted = true
+                        val isPayment = req.message.startsWith("[PAYMENT_PROOF]")
+                        val sender = req.name?.takeIf { it.isNotBlank() }
+                            ?: req.email?.takeIf { it.isNotBlank() }
+                            ?: "App User"
+                        val title = if (isPayment) {
+                            "💎 Pending Payment Proof from $sender"
+                        } else {
+                            "📩 New Content Request from $sender"
+                        }
+                        val body = req.message.removePrefix("[PAYMENT_PROOF]").trim()
+                            .ifBlank { "Tap to review request in JUSTFAN." }
+                        OneSignalManager.recordInAppEvent(
+                            type = if (isPayment) "new_payment" else "new_request",
+                            title = title,
+                            body = body,
+                            id = id,
+                            createdAt = req.createdAt
+                        )
+                        OneSignalManager.showLocalSystemNotification(
+                            context = context,
+                            title = title,
+                            message = body,
+                            targetScreen = if (isPayment) "admin" else "requests"
+                        )
+                    }
+                    initialAlerted.add(id)
+                    if (!isPending) {
+                        initialAlerted.add("req_status_${req.id}_${req.status.lowercase()}")
+                    }
+                }
+
+                OneSignalManager.markActivitiesAsSeen(initialSeen, context)
+                OneSignalManager.markBatchAlertedOnDevice(initialAlerted, context)
+                OneSignalManager.setActivityBaselineInitialized(context)
+                return
+            }
+
+            // 1. Check for brand-new Content Requests & Payment Proofs
+            allRequestsList.take(25).forEach { req ->
+                val actId = "req_${req.id}"
+                if (!OneSignalManager.hasBeenAlertedOnDevice(actId)) {
+                    OneSignalManager.markAlertedOnDevice(actId, context)
+                    val isPayment = req.message.startsWith("[PAYMENT_PROOF]")
+                    val sender = req.name?.takeIf { it.isNotBlank() }
+                        ?: req.email?.takeIf { it.isNotBlank() }
+                        ?: "App User"
+                    val title = if (isPayment) {
+                        "💎 New Membership Payment ($sender)"
+                    } else {
+                        "📩 New Content Request from $sender"
+                    }
+                    val body = req.message.removePrefix("[PAYMENT_PROOF]").trim()
+                        .ifBlank { "A new custom content request was just submitted." }
+
+                    OneSignalManager.recordInAppEvent(
+                        type = if (isPayment) "new_payment" else "new_request",
+                        title = title,
+                        body = body,
+                        id = actId,
+                        createdAt = req.createdAt
+                    )
+                    OneSignalManager.showLocalSystemNotification(
+                        context = context,
+                        title = title,
+                        message = body,
+                        targetScreen = if (isPayment && isAdmin) "admin" else "requests"
+                    )
+                }
+
+                // Check for Request Status changes (e.g. fulfilled/delivered/rejected)
+                val statusLower = req.status.lowercase()
+                if (statusLower != "pending") {
+                    val statusActId = "req_status_${req.id}_$statusLower"
+                    if (!OneSignalManager.hasBeenAlertedOnDevice(statusActId)) {
+                        OneSignalManager.markAlertedOnDevice(statusActId, context)
+                        val isMyRequest = (!req.userId.isNullOrBlank() && req.userId == currentProfile.id) ||
+                            (!req.email.isNullOrBlank() && req.email.equals(currentProfile.email, ignoreCase = true))
+                        if (isMyRequest || !isAdmin) {
+                            val sender = com.example.justfan.util.UsernameMasker.maskUsername(
+                                req.name.orEmpty().ifBlank { req.email.orEmpty() }
+                            )
+                            val title = "🔔 Request ${statusLower.uppercase()} ($sender)"
+                            val body = req.message.removePrefix("[PAYMENT_PROOF]").trim().take(90)
+                            OneSignalManager.recordInAppEvent(
+                                type = if (statusLower == "fulfilled" || statusLower == "delivered") "request_delivered" else "request_status",
+                                title = title,
+                                body = body,
+                                id = statusActId,
+                                createdAt = System.currentTimeMillis()
+                            )
+                            OneSignalManager.showLocalSystemNotification(
+                                context = context,
+                                title = title,
+                                message = body,
+                                targetScreen = "requests"
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 2. Check for brand-new Comments from other users
+            allCommentsList.take(25).forEach { comment ->
+                val actId = "comment_${comment.id}"
+                if (!OneSignalManager.hasBeenAlertedOnDevice(actId)) {
+                    OneSignalManager.markAlertedOnDevice(actId, context)
+                    if (comment.deviceId != currentDeviceId) {
+                        val matchedPost = allPostsList.find { it.id == comment.postId }
+                        val maskedAuthor = com.example.justfan.util.UsernameMasker.maskUsername(comment.authorName)
+                        val title = "💬 New Comment on ${matchedPost?.title ?: "Gallery"}"
+                        val body = "$maskedAuthor: \"${comment.content.take(80)}\""
+                        OneSignalManager.recordInAppEvent(
+                            type = "new_comment",
+                            title = title,
+                            body = body,
+                            targetPostId = comment.postId,
+                            id = actId,
+                            createdAt = comment.createdAt
+                        )
+                        OneSignalManager.showLocalSystemNotification(
+                            context = context,
+                            title = title,
+                            message = body,
+                            targetPostId = comment.postId,
+                            targetScreen = "post_detail"
+                        )
+                    }
+                }
+            }
+
+            // 3. Check for brand-new Support Chat messages
+            allSupportList.take(25).forEach { msg ->
+                val actId = "support_${msg.id}"
+                if (!OneSignalManager.hasBeenAlertedOnDevice(actId)) {
+                    OneSignalManager.markAlertedOnDevice(actId, context)
+                    val shouldNotify = (isAdmin && !msg.isFromAdmin) || (!isAdmin && msg.isFromAdmin)
+                    if (shouldNotify) {
+                        val senderLabel = if (msg.isFromAdmin) {
+                            "Admin Support"
+                        } else {
+                            com.example.justfan.util.UsernameMasker.maskUsername(msg.senderName)
+                        }
+                        val title = if (msg.isFromAdmin) {
+                            "🛡️ Admin Support Replied"
+                        } else {
+                            "💬 New Support Message from $senderLabel"
+                        }
+                        val body = msg.message.take(90)
+                        OneSignalManager.recordInAppEvent(
+                            type = "support_chat",
+                            title = title,
+                            body = body,
+                            id = actId,
+                            createdAt = msg.createdAt
+                        )
+                        OneSignalManager.showLocalSystemNotification(
+                            context = context,
+                            title = title,
+                            message = body,
+                            targetScreen = if (isAdmin) "admin" else "support"
+                        )
+                    }
+                }
+            }
+
+            // 4. Check for brand-new User Registrations (for Admin)
+            if (isAdmin) {
+                allUsersList.take(25).forEach { u ->
+                    val actId = "user_${u.id}"
+                    if (!OneSignalManager.hasBeenAlertedOnDevice(actId)) {
+                        OneSignalManager.markAlertedOnDevice(actId, context)
+                        if (!u.email.equals(currentProfile.email, ignoreCase = true)) {
+                            val maskedUser = com.example.justfan.util.UsernameMasker.maskUsername(
+                                u.email.ifBlank { u.username }
+                            )
+                            val title = "🎉 New Member Joined: $maskedUser"
+                            val body = "$maskedUser joined JUSTFAN (${u.tier.uppercase()} tier)."
+                            OneSignalManager.recordInAppEvent(
+                                type = "new_user",
+                                title = title,
+                                body = body,
+                                id = actId,
+                                createdAt = u.joinedAt
+                            )
+                            OneSignalManager.showLocalSystemNotification(
+                                context = context,
+                                title = title,
+                                message = body,
+                                targetScreen = "admin"
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 5. Check for brand-new Posts
+            allPostsList.take(20).forEach { post ->
+                val actId = "post_${post.id}"
+                if (!OneSignalManager.hasBeenAlertedOnDevice(actId)) {
+                    OneSignalManager.markAlertedOnDevice(actId, context)
+                    val accessLabel = if (post.isFree) "Free Gallery" else "VIP Exclusive"
+                    val title = "🔥 New Post: ${post.title}"
+                    val body = "By ${post.author} ($accessLabel) — Tap to view in JUSTFAN!"
+                    OneSignalManager.recordInAppEvent(
+                        type = "post_created",
+                        title = title,
+                        body = body,
+                        targetPostId = post.id,
+                        id = actId,
+                        createdAt = post.createdAt
+                    )
+                    if (!isAdmin) {
+                        OneSignalManager.showLocalSystemNotification(
+                            context = context,
+                            title = title,
+                            message = body,
+                            targetPostId = post.id,
+                            targetScreen = "post_detail"
+                        )
+                    }
+                }
+            }
+        } catch (e: Exception) {
+            Log.w("JustFanRepository", "reconcileAndAlertNewRemoteActivities note: ${e.message}")
         }
     }
 
@@ -852,6 +1206,7 @@ class JustFanRepository(private val context: Context) {
                 createdAt = System.currentTimeMillis()
             )
             requestDao.insertRequest(newEntity)
+            OneSignalManager.markAlertedOnDevice("req_$reqId", context)
             fetchRequestQuota()
             OneSignalManager.triggerNewRequestNotification(
                 name = name,
@@ -912,6 +1267,7 @@ class JustFanRepository(private val context: Context) {
             createdAt = System.currentTimeMillis()
         )
         requestDao.insertRequest(newEntity)
+        OneSignalManager.markAlertedOnDevice("req_$reqId", context)
         OneSignalManager.triggerNewPaymentNotification(
             tier = tier.trim(),
             method = method.trim(),
@@ -1025,6 +1381,7 @@ class JustFanRepository(private val context: Context) {
 
         // Optimistically insert into local Room cache so UI updates immediately
         commentDao.insertComment(comment)
+        OneSignalManager.markAlertedOnDevice("comment_${comment.id}", context)
 
         // Sync to remote Supabase in background / current coroutine
         val token = if (isSignedInMember) ensureValidAccessToken(current) else null
@@ -1104,6 +1461,7 @@ class JustFanRepository(private val context: Context) {
             createdAt = System.currentTimeMillis()
         )
         _supportMessages.value = (_supportMessages.value + msg).sortedBy { it.createdAt }
+        OneSignalManager.markAlertedOnDevice("support_${msg.id}", context)
 
         val token = if (current.isSignedIn && current.id != "guest_user") ensureValidAccessToken(current) else null
         SupabaseClient.sendSupportMessageToSupabase(msg, token)
@@ -1121,11 +1479,14 @@ class JustFanRepository(private val context: Context) {
         if (!isCurrentUserAdmin()) {
             return Result.failure(Exception("Only admin can create posts"))
         }
-        // Always insert into local Room DB immediately so UI reflects the new post
-        postDao.insertPost(post)
         val token = ensureValidAccessToken(_userProfile.value)
         val res = SupabaseClient.insertPost(post, token)
-        OneSignalManager.triggerNewPostNotification(post, context)
+        if (res.isSuccess) {
+            // Only insert into local Room cache AFTER verifying row exists in Supabase public.posts
+            postDao.insertPost(post)
+            OneSignalManager.markAlertedOnDevice("post_${post.id}", context)
+            OneSignalManager.triggerNewPostNotification(post, context)
+        }
         return res
     }
 
@@ -1133,10 +1494,13 @@ class JustFanRepository(private val context: Context) {
         if (!isCurrentUserAdmin()) {
             return Result.failure(Exception("Only admin can edit posts"))
         }
-        postDao.insertPost(post)
         val token = ensureValidAccessToken(_userProfile.value)
         val res = SupabaseClient.updatePost(post, token)
-        OneSignalManager.triggerPostEditedNotification(post, context)
+        if (res.isSuccess) {
+            // Only update local Room cache AFTER verifying row update in Supabase public.posts
+            postDao.insertPost(post)
+            OneSignalManager.triggerPostEditedNotification(post, context)
+        }
         return res
     }
 
@@ -1144,9 +1508,12 @@ class JustFanRepository(private val context: Context) {
         if (!isCurrentUserAdmin()) {
             return Result.failure(Exception("Only admin can delete posts"))
         }
-        postDao.deletePost(postId)
         val token = ensureValidAccessToken(_userProfile.value)
-        return SupabaseClient.deletePost(postId, token)
+        val res = SupabaseClient.deletePost(postId, token)
+        if (res.isSuccess) {
+            postDao.deletePost(postId)
+        }
+        return res
     }
 
     suspend fun setUserBlocked(userId: String, isBlocked: Boolean): Result<Boolean> {

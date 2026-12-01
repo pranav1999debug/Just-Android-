@@ -17,21 +17,32 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.justfan.data.model.PostEntity
+import com.example.justfan.ui.components.InlineVideoPreview
+import com.example.justfan.ui.components.ShimmerHighlightText
+import com.example.justfan.ui.components.animatedNeonBorder
+import com.example.justfan.ui.components.resolvePostThumbnailUrl
+import com.example.justfan.ui.components.resolvePostVideoUrl
+import com.example.justfan.ui.components.springPressClickable
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CategoriesScreen(
     posts: List<PostEntity>,
     onPostClick: (String) -> Unit,
+    isPaidOrLegendary: Boolean = false,
     modifier: Modifier = Modifier
 ) {
+
     // Extract unique tags and map posts to tags
     val tagsMap = remember(posts) {
         val map = mutableMapOf<String, MutableList<PostEntity>>()
@@ -132,36 +143,78 @@ fun CategoriesScreen(
                             Column {
                                 Spacer(modifier = Modifier.height(12.dp))
                                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    items(taggedPosts) { post ->
+                                    items(taggedPosts, key = { it.id }) { post ->
+                                        val videoUrl = remember(post.id, post.imageUrl, post.contentImages, post.directLinkUrl, post.linkUrl) {
+                                            resolvePostVideoUrl(post)
+                                        }
+                                        val posterUrl = remember(post.id, post.imageUrl, post.contentImages) {
+                                            resolvePostThumbnailUrl(post) ?: post.imageUrl
+                                        }
                                         Card(
                                             modifier = Modifier
                                                 .testTag("category_post_${post.id}")
                                                 .width(150.dp)
-                                                .height(200.dp)
+                                                .height(215.dp)
+                                                .springPressClickable(pressedScale = 0.95f) { onPostClick(post.id) }
                                                 .clip(RoundedCornerShape(12.dp))
-                                                .clickable { onPostClick(post.id) },
+                                                .animatedNeonBorder(
+                                                    cornerRadius = 12.dp,
+                                                    borderWidth = 1.3.dp,
+                                                    durationMs = 4200
+                                                ),
                                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                                         ) {
                                             Column {
-                                                AsyncImage(
-                                                    model = post.imageUrl,
-                                                    contentDescription = post.title,
-                                                    contentScale = ContentScale.Crop,
+                                                Box(
                                                     modifier = Modifier
                                                         .fillMaxWidth()
                                                         .height(140.dp)
-                                                )
+                                                ) {
+                                                    if (!videoUrl.isNullOrBlank()) {
+                                                        InlineVideoPreview(
+                                                            videoUrl = videoUrl,
+                                                            thumbnailUrl = posterUrl,
+                                                            modifier = Modifier.fillMaxSize()
+                                                        )
+                                                    } else {
+                                                        AsyncImage(
+                                                            model = posterUrl,
+                                                            contentDescription = post.title,
+                                                            contentScale = ContentScale.Crop,
+                                                            modifier = Modifier.fillMaxSize()
+                                                        )
+                                                    }
+                                                    if (!videoUrl.isNullOrBlank()) {
+                                                        Surface(
+                                                            color = Color.Red.copy(alpha = 0.85f),
+                                                            shape = RoundedCornerShape(4.dp),
+                                                            modifier = Modifier
+                                                                .align(Alignment.TopStart)
+                                                                .padding(6.dp)
+                                                        ) {
+                                                            Text(
+                                                                text = "▶ VIDEO",
+                                                                color = Color.White,
+                                                                fontSize = 8.sp,
+                                                                fontWeight = FontWeight.ExtraBold,
+                                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
                                                 Column(modifier = Modifier.padding(8.dp)) {
                                                     Text(
                                                         text = post.title,
                                                         style = MaterialTheme.typography.bodySmall,
                                                         fontWeight = FontWeight.SemiBold,
-                                                        maxLines = 1
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
                                                     )
-                                                    Text(
-                                                        text = "By ${post.author}",
+                                                    Spacer(modifier = Modifier.height(2.dp))
+                                                    ShimmerHighlightText(
+                                                        text = "✦ ${post.author}",
                                                         style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.primary,
+                                                        fontWeight = FontWeight.ExtraBold,
                                                         fontSize = 10.sp
                                                     )
                                                 }

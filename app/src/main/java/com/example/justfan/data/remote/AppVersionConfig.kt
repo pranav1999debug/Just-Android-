@@ -28,13 +28,15 @@ import java.net.URL
  * Bump both `AppVersionConfig.APP_VERSION` and `versionCode` together on every release.
  */
 object AppVersionConfig {
-    const val APP_VERSION: Int = 4
-    const val APP_VERSION_NAME: String = "4.0"
+    const val APP_VERSION: Int = 5
+    const val APP_VERSION_NAME: String = "5.0"
     const val HEADER_APP_VERSION: String = "x-app-version"
     const val DEFAULT_UPDATE_URL: String =
         "https://github.com/pranav1999debug/Just-Android-/releases/latest/download/app-debug.apk"
+    const val GITHUB_LATEST_RELEASE_API: String =
+        "https://api.github.com/repos/pranav1999debug/Just-Android-/releases/latest"
     const val DEFAULT_UPDATE_MESSAGE: String =
-        "A new version (v4.0) is required to access JustFan database contents. Please download and install the latest update."
+        "A new version (v5.0) is available for JustFan. Download and install in-place without losing any app data."
 }
 
 data class AppConfig(
@@ -43,7 +45,9 @@ data class AppConfig(
     val latestVersion: Int = AppVersionConfig.APP_VERSION,
     val latestVersionName: String = "${maxOf(minVersion, latestVersion)}.0",
     val updateUrl: String = AppVersionConfig.DEFAULT_UPDATE_URL,
-    val updateMessage: String = AppVersionConfig.DEFAULT_UPDATE_MESSAGE
+    val updateMessage: String = AppVersionConfig.DEFAULT_UPDATE_MESSAGE,
+    val releaseTag: String = "",
+    val assetSizeBytes: Long = 0L
 )
 
 sealed interface VersionGateState {
@@ -67,6 +71,10 @@ object VersionGateManager {
     private val _bannerDismissed = MutableStateFlow(false)
     val bannerDismissed: StateFlow<Boolean> = _bannerDismissed.asStateFlow()
 
+    // Controls the Telegram-style compact update bar even when the user is on Allowed state
+    private val _manualUpdateBarVisible = MutableStateFlow(false)
+    val manualUpdateBarVisible: StateFlow<Boolean> = _manualUpdateBarVisible.asStateFlow()
+
     @Volatile
     private var lastRlsRecheckTimeMs: Long = 0L
 
@@ -75,28 +83,42 @@ object VersionGateManager {
 
     fun dismissOptionalBanner() {
         _bannerDismissed.value = true
+        _manualUpdateBarVisible.value = false
+    }
+
+    fun showTelegramUpdateBar() {
+        _bannerDismissed.value = false
+        _manualUpdateBarVisible.value = true
+        scope.launch {
+            checkVersionGate(checkGitHubRelease = true)
+        }
     }
 
     /**
-     * Checks whether the installed app is at the latest database version:
-     * - Queries `app_config (id = 1)`, `app_version`, and the `upload_requests` version ledger.
-     * - If the database requires a newer version (`installed < minVersion` or `installed < latestVersion`),
-     *   blocks access to database contents with [VersionGateState.UpdateRequired] and prompts the user
-     *   to download and install the latest APK.
-     * - If the database has an older version number than this client (`remote < APP_VERSION`),
-     *   automatically upgrades the remote database version records to `APP_VERSION` (`3` / `"3.0"`)
-     *   so previous app versions (`v1`, `v2`) are blocked from accessing database contents.
+     * Checks whether the installed app is at the latest database version and optionally inspects
+     * the latest GitHub Release asset metadata so the Telegram-style in-app updater can stream
+     * and install updates in-place without clearing app data.
      */
-    suspend fun checkVersionGate(): VersionGateState = withContext(Dispatchers.IO) {
+    suspend fun checkVersionGate(checkGitHubRelease: Boolean = false): VersionGateState = withContext(Dispatchers.IO) {
         checkMutex.withLock {
             val fetched = fetchCombinedDatabaseVersionConfig()
-            if (fetched != null) {
-                _remoteConfig.value = fetched
-                val installed = AppVersionConfig.APP_VERSION
-                val requiredVersion = maxOf(fetched.minVersion, fetched.latestVersion)
+            val githubRelease = if (checkGitHubRelease) fetchLatestGitHubReleaseInfo() else null
 
-                // If remote DB is still on an older version (< 3), automatically upgrade the DB to v3.0
-                if (fetched.minVersion < installed || fetched.latestVersion < installed) {
+            if (fetched != null) {
+                val mergedConfig = if (githubRelease != null) {
+                    fetched.copy(
+                        updateUrl = githubRelease.first.ifBlank { fetched.updateUrl },
+                        releaseTag = githubRelease.second,
+                        assetSizeBytes = githubRelease.third
+                    )
+                } else {
+                    fetched
+                }
+                _remoteConfig.value = mergedConfig
+                val installed = AppVersionConfig.APP_VERSION
+
+                // If remote DB is still on an older version (< 5), automatically upgrade the DB to v5.0
+                if (mergedConfig.minVersion < installed || mergedConfig.latestVersion < installed) {
                     if (!hasAutoSyncedCurrentVersion) {
                         hasAutoSyncedCurrentVersion = true
                         scope.launch {
@@ -106,21 +128,19 @@ object VersionGateManager {
                 }
 
                 val nextState = when {
-                    installed < fetched.minVersion -> {
+                    installed < mergedConfig.minVersion -> {
                         Log.w(
                             TAG,
-                            "Forced update required: installed=$installed < min_version=${fetched.minVersion}"
+                            "Forced update required: installed=$installed < min_version=${mergedConfig.minVersion}"
                         )
-                        VersionGateState.UpdateRequired(fetched)
+                        VersionGateState.UpdateRequired(mergedConfig)
                     }
-                    installed < requiredVersion -> {
-                        Log.w(
+                    installed < mergedConfig.latestVersion -> {
+                        Log.i(
                             TAG,
-                            "Database is at newer version ($requiredVersion > $installed); requiring update"
+                            "New package update available: latest=${mergedConfig.latestVersion} > installed=$installed"
                         )
-                        VersionGateState.UpdateRequired(
-                            fetched.copy(minVersion = requiredVersion, latestVersion = requiredVersion)
-                        )
+                        VersionGateState.OptionalUpdateAvailable(mergedConfig)
                     }
                     else -> {
                         VersionGateState.Allowed
@@ -136,6 +156,13 @@ object VersionGateManager {
                         syncDatabaseVersionToCurrent()
                     }
                 }
+                if (githubRelease != null) {
+                    _remoteConfig.value = _remoteConfig.value.copy(
+                        updateUrl = githubRelease.first.ifBlank { AppVersionConfig.DEFAULT_UPDATE_URL },
+                        releaseTag = githubRelease.second,
+                        assetSizeBytes = githubRelease.third
+                    )
+                }
                 val current = _state.value
                 val fallback = if (current is VersionGateState.UpdateRequired) {
                     current
@@ -145,6 +172,43 @@ object VersionGateManager {
                 _state.value = fallback
                 fallback
             }
+        }
+    }
+
+    private fun fetchLatestGitHubReleaseInfo(): Triple<String, String, Long>? {
+        var conn: HttpURLConnection? = null
+        return try {
+            conn = (URL(AppVersionConfig.GITHUB_LATEST_RELEASE_API).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 6000
+                readTimeout = 6000
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("User-Agent", "JustFan-Android-Updater")
+            }
+            if (conn.responseCode in 200..299) {
+                val body = BufferedReader(InputStreamReader(conn.inputStream, Charsets.UTF_8)).use { it.readText() }
+                val json = JSONObject(body)
+                val tag = json.optString("tag_name", "")
+                val assets = json.optJSONArray("assets")
+                var downloadUrl = AppVersionConfig.DEFAULT_UPDATE_URL
+                var sizeBytes = 0L
+                if (assets != null && assets.length() > 0) {
+                    for (i in 0 until assets.length()) {
+                        val asset = assets.getJSONObject(i)
+                        val name = asset.optString("name", "")
+                        if (name.endsWith(".apk", ignoreCase = true)) {
+                            downloadUrl = asset.optString("browser_download_url", downloadUrl).ifBlank { downloadUrl }
+                            sizeBytes = asset.optLong("size", 0L)
+                            break
+                        }
+                    }
+                }
+                Triple(downloadUrl, tag, sizeBytes)
+            } else null
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
         }
     }
 

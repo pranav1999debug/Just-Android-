@@ -18,7 +18,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -35,62 +38,116 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import com.example.justfan.BuildConfig
 import com.example.justfan.R
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.UUID
 
 /**
- * Coordinates MediaCodec hardware decoder leases across all inline and primary video players.
- * Ensures at most ONE ExoPlayer allocates a hardware MediaCodec at any moment, completely
- * preventing `E/MediaCodec: Released by resource manager` on devices/emulators with strict codec limits.
+ * Viewport-aware multi-slot MediaCodec coordinator for automatic inline video playback across all screens.
+ *
+ * - Only allocates decoders to video cards that are currently VISIBLE on screen.
+ * - Allows up to [MAX_CONCURRENT_INLINE_DECODERS] simultaneous visible low-memory SD players so visible
+ *   videos on screen play automatically while preventing hardware MediaCodec & BufferQueue exhaustion.
+ * - Immediately releases decoders when a card scrolls off screen or when [VideoPlayerView] (full player) starts.
  */
 object VideoCodecLeaseCoordinator {
-    private val _activeLeaseId = MutableStateFlow<String?>(null)
-    val activeLeaseId: StateFlow<String?> = _activeLeaseId.asStateFlow()
+    const val MAX_CONCURRENT_INLINE_DECODERS = 2
+
+    private val _activeLeaseIds = MutableStateFlow<Set<String>>(emptySet())
+    val activeLeaseIds: StateFlow<Set<String>> = _activeLeaseIds.asStateFlow()
 
     private val _primaryPlayerActiveCount = MutableStateFlow(0)
     val primaryPlayerActiveCount: StateFlow<Int> = _primaryPlayerActiveCount.asStateFlow()
 
-    private val waitingInlineQueue = LinkedHashSet<String>()
+    private val visibleInlineQueue = LinkedHashSet<String>()
 
     @Synchronized
-    fun acquireInlineLease(slotId: String) {
-        waitingInlineQueue.add(slotId)
-        if (_primaryPlayerActiveCount.value == 0 && _activeLeaseId.value == null) {
-            _activeLeaseId.value = slotId
-        } else if (_primaryPlayerActiveCount.value == 0 && _activeLeaseId.value !in waitingInlineQueue) {
-            _activeLeaseId.value = slotId
+    fun updateInlineVisibility(slotId: String, isVisible: Boolean) {
+        if (isVisible) {
+            visibleInlineQueue.add(slotId)
+        } else {
+            visibleInlineQueue.remove(slotId)
         }
+        rebalanceLeasesLocked()
     }
 
     @Synchronized
     fun releaseInlineLease(slotId: String) {
-        waitingInlineQueue.remove(slotId)
-        if (_activeLeaseId.value == slotId) {
-            _activeLeaseId.value = if (_primaryPlayerActiveCount.value == 0) {
-                waitingInlineQueue.firstOrNull()
-            } else {
-                null
-            }
+        visibleInlineQueue.remove(slotId)
+        rebalanceLeasesLocked()
+    }
+
+    @Synchronized
+    fun rotateVisibleLeasesIfOverflow() {
+        if (_primaryPlayerActiveCount.value > 0) return
+        if (visibleInlineQueue.size > MAX_CONCURRENT_INLINE_DECODERS) {
+            val first = visibleInlineQueue.firstOrNull() ?: return
+            visibleInlineQueue.remove(first)
+            visibleInlineQueue.add(first)
+            rebalanceLeasesLocked()
         }
     }
 
     @Synchronized
     fun onPrimaryPlayerStarted() {
         _primaryPlayerActiveCount.value = _primaryPlayerActiveCount.value + 1
-        // Preempt any inline preview decoder immediately so the primary player gets the hardware MediaCodec
-        _activeLeaseId.value = null
+        _activeLeaseIds.value = emptySet()
     }
 
     @Synchronized
     fun onPrimaryPlayerStopped() {
         val nextCount = (_primaryPlayerActiveCount.value - 1).coerceAtLeast(0)
         _primaryPlayerActiveCount.value = nextCount
-        if (nextCount == 0 && _activeLeaseId.value == null) {
-            _activeLeaseId.value = waitingInlineQueue.firstOrNull()
+        rebalanceLeasesLocked()
+    }
+
+    private fun rebalanceLeasesLocked() {
+        if (_primaryPlayerActiveCount.value > 0) {
+            if (_activeLeaseIds.value.isNotEmpty()) {
+                _activeLeaseIds.value = emptySet()
+            }
+            return
         }
+        val currentActive = _activeLeaseIds.value.filter { it in visibleInlineQueue }.toMutableSet()
+        for (candidate in visibleInlineQueue) {
+            if (currentActive.size >= MAX_CONCURRENT_INLINE_DECODERS) break
+            currentActive.add(candidate)
+        }
+        if (currentActive != _activeLeaseIds.value) {
+            _activeLeaseIds.value = currentActive
+        }
+    }
+}
+
+/**
+ * Safely detaches a [PlayerView] surface and releases an [ExoPlayer] instance so that
+ * Android's `BufferQueueProducer` never logs `cancelBuffer: BufferQueue has no connected producer`
+ * during `MediaCodec.release()`.
+ */
+@OptIn(UnstableApi::class)
+internal fun safeDetachAndReleaseExoPlayer(player: ExoPlayer?, playerView: PlayerView?) {
+    if (player == null) return
+    runCatching {
+        player.playWhenReady = false
+    }
+    runCatching {
+        if (playerView?.player === player) {
+            playerView.player = null
+        }
+    }
+    runCatching {
+        player.clearVideoSurface()
+    }
+    runCatching {
+        player.stop()
+        player.clearMediaItems()
+    }
+    runCatching {
+        player.release()
     }
 }
 
@@ -103,50 +160,70 @@ fun InlineVideoPreview(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val rootView = LocalView.current
     val slotId = remember(videoUrl) { "inline_${UUID.randomUUID()}" }
 
-    val activeLeaseId by VideoCodecLeaseCoordinator.activeLeaseId.collectAsState()
+    var isVisibleInViewport by remember { mutableStateOf(false) }
+    val activeLeaseIds by VideoCodecLeaseCoordinator.activeLeaseIds.collectAsState()
     val primaryActiveCount by VideoCodecLeaseCoordinator.primaryPlayerActiveCount.collectAsState()
-    val hasCodecLease = activeLeaseId == slotId && primaryActiveCount == 0
+    val hasCodecLease = isVisibleInViewport && (slotId in activeLeaseIds) && primaryActiveCount == 0
 
     var isVideoReady by remember { mutableStateOf(false) }
     var hasError by remember { mutableStateOf(false) }
 
+    // Debounce viewport visibility slightly during fast flings to avoid rapid BufferQueue churn
+    LaunchedEffect(slotId, isVisibleInViewport) {
+        if (isVisibleInViewport) {
+            delay(140L)
+            VideoCodecLeaseCoordinator.updateInlineVisibility(slotId, true)
+            while (true) {
+                delay(6500L)
+                VideoCodecLeaseCoordinator.rotateVisibleLeasesIfOverflow()
+            }
+        } else {
+            VideoCodecLeaseCoordinator.updateInlineVisibility(slotId, false)
+        }
+    }
+
     DisposableEffect(slotId) {
-        VideoCodecLeaseCoordinator.acquireInlineLease(slotId)
         onDispose {
             VideoCodecLeaseCoordinator.releaseInlineLease(slotId)
         }
     }
 
     var exoPlayer by remember { mutableStateOf<ExoPlayer?>(null) }
+    var attachedPlayerView by remember { mutableStateOf<PlayerView?>(null) }
 
     DisposableEffect(hasCodecLease, videoUrl, lifecycleOwner) {
         if (!hasCodecLease || videoUrl.isBlank()) {
             isVideoReady = false
-            exoPlayer?.let { player ->
-                runCatching {
-                    player.stop()
-                    player.clearMediaItems()
-                    player.release()
-                }
-            }
-            exoPlayer = null
             return@DisposableEffect onDispose {}
         }
 
+        val reqHeaders = mutableMapOf(
+            "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+            "Referer" to if (videoUrl.contains("catbox.moe")) "https://catbox.moe/" else "https://justfan.app/",
+            "Accept" to "*/*"
+        )
+        if (videoUrl.contains("supabase.co")) {
+            reqHeaders["apikey"] = BuildConfig.SUPABASE_KEY
+            reqHeaders["Authorization"] = "Bearer ${BuildConfig.SUPABASE_KEY}"
+        }
+
         val httpDataSourceFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+            .setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
             .setAllowCrossProtocolRedirects(true)
+            .setKeepPostFor302Redirects(true)
             .setConnectTimeoutMs(15000)
             .setReadTimeoutMs(20000)
+            .setDefaultRequestProperties(reqHeaders)
 
         val renderersFactory = DefaultRenderersFactory(context)
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
             .setEnableDecoderFallback(true)
 
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(1500, 5000, 750, 1200)
+            .setBufferDurationsMs(1200, 4000, 600, 1000)
             .build()
 
         val cachedDataSourceFactory = com.example.justfan.util.MediaCacheManager.buildCachedDataSourceFactory(
@@ -197,6 +274,8 @@ fun InlineVideoPreview(
                 hasError = true
                 isVideoReady = false
                 runCatching {
+                    attachedPlayerView?.player = null
+                    player.clearVideoSurface()
                     player.stop()
                     player.clearMediaItems()
                 }
@@ -210,7 +289,7 @@ fun InlineVideoPreview(
                     runCatching { player.playWhenReady = false }
                 }
                 Lifecycle.Event.ON_RESUME -> {
-                    if (!hasError) {
+                    if (!hasError && isVisibleInViewport) {
                         runCatching { player.playWhenReady = true }
                     }
                 }
@@ -224,24 +303,45 @@ fun InlineVideoPreview(
             lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
             player.removeListener(listener)
             isVideoReady = false
+            val viewToDetach = attachedPlayerView
+            attachedPlayerView = null
             if (exoPlayer === player) {
                 exoPlayer = null
             }
-            runCatching {
-                player.stop()
-                player.clearMediaItems()
-                player.release()
-            }
+            safeDetachAndReleaseExoPlayer(player, viewToDetach)
         }
     }
 
+    val fallbackPoster = remember(thumbnailUrl, videoUrl) {
+        thumbnailUrl?.takeIf { it.isNotBlank() && !isVideoMediaUrl(it) }
+            ?: "https://cdn.imgchest.com/files/e70abfc628a6.jpg"
+    }
+
     Box(
-        modifier = modifier.background(Color.Black),
+        modifier = modifier
+            .background(Color.Black)
+            .onGloballyPositioned { coordinates ->
+                if (!coordinates.isAttached) {
+                    if (isVisibleInViewport) isVisibleInViewport = false
+                    return@onGloballyPositioned
+                }
+                val bounds = coordinates.boundsInWindow()
+                val winWidth = rootView.width.toFloat().coerceAtLeast(1f)
+                val winHeight = rootView.height.toFloat().coerceAtLeast(1f)
+                val visibleWidth = (minOf(bounds.right, winWidth) - maxOf(bounds.left, 0f)).coerceAtLeast(0f)
+                val visibleHeight = (minOf(bounds.bottom, winHeight) - maxOf(bounds.top, 0f)).coerceAtLeast(0f)
+                val totalArea = (bounds.width * bounds.height).coerceAtLeast(1f)
+                val visibleFraction = (visibleWidth * visibleHeight) / totalArea
+                val nowVisible = visibleWidth > 24f && visibleHeight > 24f && visibleFraction >= 0.25f
+                if (nowVisible != isVisibleInViewport) {
+                    isVisibleInViewport = nowVisible
+                }
+            },
         contentAlignment = Alignment.Center
     ) {
         if (!isVideoReady || hasError || exoPlayer == null) {
             AsyncImage(
-                model = thumbnailUrl ?: videoUrl,
+                model = fallbackPoster,
                 contentDescription = "Video Poster",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -253,18 +353,25 @@ fun InlineVideoPreview(
             AndroidView(
                 factory = { ctx ->
                     val view = LayoutInflater.from(ctx).inflate(R.layout.layout_player_view, null) as PlayerView
-                    view.player = activePlayer
                     view.useController = false
                     view.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    view.player = activePlayer
+                    attachedPlayerView = view
                     view
                 },
                 update = { playerView ->
+                    attachedPlayerView = playerView
                     if (playerView.player !== activePlayer) {
                         playerView.player = activePlayer
                     }
                 },
                 onRelease = { playerView ->
-                    playerView.player = null
+                    if (attachedPlayerView === playerView) {
+                        attachedPlayerView = null
+                    }
+                    runCatching {
+                        playerView.player = null
+                    }
                 },
                 modifier = Modifier.fillMaxSize()
             )

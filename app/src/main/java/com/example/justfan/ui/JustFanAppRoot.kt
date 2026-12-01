@@ -49,7 +49,6 @@ import androidx.compose.material.icons.filled.SupportAgent
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.ui.platform.LocalContext
 import coil.imageLoader
-import com.example.justfan.ui.components.AdBannerSection
 import com.example.justfan.ui.components.AuthDialog
 import com.example.justfan.ui.components.BiometricSetupDialog
 import com.example.justfan.ui.components.MoreBottomSheet
@@ -60,6 +59,10 @@ import com.example.justfan.ui.components.UpdateAvailableBanner
 import com.example.justfan.ui.components.UpdateRequiredScreen
 import com.example.justfan.ui.components.VersionGateCheckingScreen
 import com.example.justfan.util.MediaCacheManager
+import com.example.justfan.util.OperaVpnAndChromeBridge
+import com.example.justfan.util.SponsorAdGateManager
+import com.example.justfan.util.TelegramInAppUpdater
+import com.example.justfan.util.TelegramUpdateState
 import com.example.justfan.util.UsernameMasker
 import kotlinx.coroutines.launch
 import com.example.justfan.ui.screens.AdminScreen
@@ -120,20 +123,29 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
     var globalSearchQuery by remember { mutableStateOf("") }
     var requestIdeaPreFill by remember { mutableStateOf("") }
     var isAppUnlocked by rememberSaveable { mutableStateOf(false) }
+    var pendingUnlockedAdGatePostId by remember { mutableStateOf<String?>(null) }
 
     val versionGateState by VersionGateManager.state.collectAsState()
+    val remoteVersionConfig by VersionGateManager.remoteConfig.collectAsState()
     val bannerDismissed by VersionGateManager.bannerDismissed.collectAsState()
+    val manualUpdateBarVisible by VersionGateManager.manualUpdateBarVisible.collectAsState()
+    val telegramUpdaterState by TelegramInAppUpdater.state.collectAsState()
     val lifecycleOwner = LocalLifecycleOwner.current
     val coroutineScope = rememberCoroutineScope()
 
-    // Check app_config on launch and re-check whenever the app returns from background to foreground
+    // Check app_config on launch and initialize SponsorAdGateManager & OperaVpnAndChromeBridge
     LaunchedEffect(Unit) {
+        SponsorAdGateManager.syncFromPrefs(context)
+        OperaVpnAndChromeBridge.init(context)
         VersionGateManager.checkVersionGate()
     }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                SponsorAdGateManager.onActivityResume(context) { unlockedPostId ->
+                    pendingUnlockedAdGatePostId = unlockedPostId
+                }
                 coroutineScope.launch {
                     VersionGateManager.checkVersionGate()
                 }
@@ -154,6 +166,7 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
             userProfile.isProActive || isOwnerOrAdmin
 
     val livePushEvents by OneSignalManager.liveEvents.collectAsState()
+    val seenActivityIds by OneSignalManager.seenActivityIds.collectAsState()
     val pendingTargetScreen by OneSignalManager.pendingTargetScreen.collectAsState()
     val pendingPushPostId by OneSignalManager.pendingTargetPostId.collectAsState()
 
@@ -186,37 +199,102 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
         }
     }
 
-    val combinedActivities = remember(livePushEvents, posts, requests) {
-        val list = mutableListOf<ActivityEntity>()
-        list.addAll(livePushEvents)
+    val combinedActivities = remember(livePushEvents, posts, requests, allComments, supportMessages, users, isOwnerOrAdmin) {
+        val byId = LinkedHashMap<String, ActivityEntity>()
+        livePushEvents.forEach { ev ->
+            byId[ev.id] = ev
+        }
+        requests.take(25).forEach { req ->
+            val actId = "req_${req.id}"
+            val isPayment = req.message.startsWith("[PAYMENT_PROOF]")
+            val senderDisplay = if (isOwnerOrAdmin) {
+                req.name.orEmpty().ifBlank { req.email.orEmpty() }.ifBlank { "App User" }
+            } else {
+                UsernameMasker.maskUsername(req.name.orEmpty().ifBlank { req.email.orEmpty() })
+            }
+            val actType = when {
+                isPayment -> "new_payment"
+                req.status.equals("fulfilled", true) || req.status.equals("delivered", true) -> "request_delivered"
+                !req.status.equals("pending", true) -> "request_status"
+                else -> "new_request"
+            }
+            val actTitle = when {
+                isPayment -> "💎 Membership Payment Proof ($senderDisplay)"
+                actType == "request_delivered" -> "✅ Request Fulfilled ($senderDisplay)"
+                actType == "request_status" -> "🔔 Request ${req.status.uppercase()} ($senderDisplay)"
+                else -> "📩 New Creator Request ($senderDisplay)"
+            }
+            if (actId !in byId) {
+                byId[actId] = ActivityEntity(
+                    id = actId,
+                    type = actType,
+                    title = actTitle,
+                    body = req.message.removePrefix("[PAYMENT_PROOF]").trim(),
+                    createdAt = req.createdAt
+                )
+            }
+        }
+        allComments.take(20).forEach { comment ->
+            val actId = "comment_${comment.id}"
+            if (actId !in byId) {
+                val matchedPost = posts.find { it.id == comment.postId }
+                val maskedAuthor = UsernameMasker.maskUsername(comment.authorName)
+                byId[actId] = ActivityEntity(
+                    id = actId,
+                    type = "new_comment",
+                    title = "💬 Comment on ${matchedPost?.title ?: "Gallery"}",
+                    body = "$maskedAuthor: \"${comment.content.take(90)}\"",
+                    targetPostId = comment.postId,
+                    createdAt = comment.createdAt
+                )
+            }
+        }
+        supportMessages.sortedByDescending { it.createdAt }.take(20).forEach { msg ->
+            val actId = "support_${msg.id}"
+            if (actId !in byId) {
+                val senderLabel = if (msg.isFromAdmin) "Admin Support" else UsernameMasker.maskUsername(msg.senderName)
+                byId[actId] = ActivityEntity(
+                    id = actId,
+                    type = "support_chat",
+                    title = if (msg.isFromAdmin) "🛡️ Admin Support Replied" else "💬 Support Message ($senderLabel)",
+                    body = msg.message.take(100),
+                    createdAt = msg.createdAt
+                )
+            }
+        }
+        if (isOwnerOrAdmin) {
+            users.sortedByDescending { it.joinedAt }.take(15).forEach { u ->
+                val actId = "user_${u.id}"
+                if (actId !in byId && !u.email.equals(userProfile.email, ignoreCase = true)) {
+                    val maskedUser = UsernameMasker.maskUsername(u.email.ifBlank { u.username })
+                    byId[actId] = ActivityEntity(
+                        id = actId,
+                        type = "new_user",
+                        title = "🎉 Member Joined: $maskedUser",
+                        body = "Tier: ${u.tier.uppercase()} • Status: ${u.status}",
+                        createdAt = u.joinedAt
+                    )
+                }
+            }
+        }
         posts.take(15).forEach { post ->
-            list.add(
-                ActivityEntity(
-                    id = "post_${post.id}",
+            val actId = "post_${post.id}"
+            if (actId !in byId) {
+                byId[actId] = ActivityEntity(
+                    id = actId,
                     type = "post_created",
                     title = "🔥 New Post: ${post.title}",
                     body = "By ${post.author} (${if (post.isFree) "Free Gallery" else "VIP Exclusive"})",
                     targetPostId = post.id,
                     createdAt = post.createdAt
                 )
-            )
+            }
         }
-        requests.take(15).forEach { req ->
-            val isPayment = req.message.startsWith("[PAYMENT_PROOF]")
-            val maskedReqUser = UsernameMasker.maskUsername(req.name.orEmpty().ifBlank { req.email.orEmpty() })
-            list.add(
-                ActivityEntity(
-                    id = "req_${req.id}",
-                    type = if (isPayment) "new_payment" else if (req.status.equals("fulfilled", true) || req.status.equals("delivered", true)) "request_delivered" else "new_request",
-                    title = if (isPayment) "💎 Membership Payment Proof ($maskedReqUser)" else "📩 Creator Request ($maskedReqUser)",
-                    body = req.message.removePrefix("[PAYMENT_PROOF]").trim(),
-                    createdAt = req.createdAt
-                )
-            )
-        }
+        val list = byId.values.toMutableList()
         if (list.isEmpty()) {
             list.add(
                 ActivityEntity(
+                    id = "welcome_default",
                     type = "welcome",
                     title = "Welcome to JUSTFAN",
                     body = "Explore trending 4K galleries, exclusive creator drops, and custom request fulfillment."
@@ -224,6 +302,26 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
             )
         }
         list.sortedByDescending { it.createdAt }
+    }
+
+    val missedNotificationIds = remember(combinedActivities, seenActivityIds) {
+        combinedActivities
+            .filter { it.type != "welcome" && it.id !in seenActivityIds }
+            .map { it.id }
+            .toSet()
+    }
+    val missedNotificationsCount = missedNotificationIds.size
+    var sessionHighlightedUnreadIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    LaunchedEffect(currentScreen, combinedActivities.size) {
+        if (currentScreen is AppScreen.Activity) {
+            if (missedNotificationIds.isNotEmpty()) {
+                sessionHighlightedUnreadIds = sessionHighlightedUnreadIds + missedNotificationIds
+                OneSignalManager.markActivitiesAsSeen(combinedActivities.map { it.id }, context)
+            }
+        } else {
+            sessionHighlightedUnreadIds = emptySet()
+        }
     }
 
     fun navigateTo(screen: AppScreen) {
@@ -239,6 +337,28 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
     fun navigateBack() {
         if (screenBackstack.size > 1) {
             screenBackstack = screenBackstack.dropLast(1)
+        }
+    }
+
+    fun openPostWithSponsorGateCheck(post: PostEntity) {
+        if (SponsorAdGateManager.shouldGatePost(post, isPaidOrLegendary, context)) {
+            SponsorAdGateManager.launchSponsorPageForPost(context, post.id)
+        } else {
+            viewModel.recordPostClick(post.id)
+            navigateTo(AppScreen.PostDetail(post))
+        }
+    }
+
+    // Automatically open the unlocked Free content page when the user returns from the 10-second sponsor visit
+    LaunchedEffect(pendingUnlockedAdGatePostId, posts) {
+        val unlockedPostId = pendingUnlockedAdGatePostId
+        if (!unlockedPostId.isNullOrBlank() && posts.isNotEmpty()) {
+            val matchedPost = posts.find { it.id == unlockedPostId }
+            if (matchedPost != null) {
+                viewModel.recordPostClick(matchedPost.id)
+                navigateTo(AppScreen.PostDetail(matchedPost))
+                pendingUnlockedAdGatePostId = null
+            }
         }
     }
 
@@ -324,9 +444,15 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
                         containerColor = if (!preferences.customWallpaperUri.isNullOrBlank()) Color.Transparent else MaterialTheme.colorScheme.background,
                         topBar = {
                             Column {
-                                if (gateState is VersionGateState.OptionalUpdateAvailable && !bannerDismissed) {
+                                val shouldShowTelegramBar =
+                                    (gateState is VersionGateState.OptionalUpdateAvailable && !bannerDismissed) ||
+                                        manualUpdateBarVisible ||
+                                        telegramUpdaterState !is TelegramUpdateState.Idle
+                                if (shouldShowTelegramBar) {
+                                    val activeConfig = (gateState as? VersionGateState.OptionalUpdateAvailable)?.config
+                                        ?: remoteVersionConfig
                                     UpdateAvailableBanner(
-                                        config = gateState.config,
+                                        config = activeConfig,
                                         onDismiss = { VersionGateManager.dismissOptionalBanner() }
                                     )
                                 }
@@ -342,7 +468,7 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
                                         onNotificationsClick = { navigateTo(AppScreen.Activity) },
                                         onAdminClick = { navigateTo(AppScreen.Admin) },
                                         onPricingClick = { navigateTo(AppScreen.Membership) },
-                                        unreadNotificationsCount = livePushEvents.size,
+                                        unreadNotificationsCount = missedNotificationsCount,
                                         isSyncing = isRefreshing,
                                         onSyncClick = { viewModel.refreshAll() },
                                         userProfile = userProfile,
@@ -425,12 +551,6 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
                         .fillMaxSize()
                         .padding(innerPadding)
                 ) {
-                    if (currentScreen !is AppScreen.PostDetail) {
-                        AdBannerSection(
-                            bannerHeight = 82.dp,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                        )
-                    }
                     Box(modifier = Modifier.weight(1f)) {
                     when (val scr = currentScreen) {
                         is AppScreen.Feed -> HomeScreen(
@@ -442,10 +562,7 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
                             onRefresh = { viewModel.refreshAll() },
                             externalSearchQuery = globalSearchQuery,
                             onViewAllTrending = { navigateRoot(AppScreen.Trending) },
-                            onPostClick = {
-                                viewModel.recordPostClick(it.id)
-                                navigateTo(AppScreen.PostDetail(it))
-                            },
+                            onPostClick = { openPostWithSponsorGateCheck(it) },
                             onDownloadClick = {
                                 viewModel.recordDownloadClick(it.id)
                             },
@@ -453,10 +570,10 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
                         )
                         is AppScreen.Categories -> CategoriesScreen(
                             posts = posts,
+                            isPaidOrLegendary = isPaidOrLegendary,
                             onPostClick = { postId ->
                                 posts.find { it.id == postId }?.let {
-                                    viewModel.recordPostClick(it.id)
-                                    navigateTo(AppScreen.PostDetail(it))
+                                    openPostWithSponsorGateCheck(it)
                                 }
                             }
                         )
@@ -466,8 +583,7 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
                             isPaidOrLegendary = isPaidOrLegendary,
                             onPostClick = { postId ->
                                 posts.find { it.id == postId }?.let {
-                                    viewModel.recordPostClick(it.id)
-                                    navigateTo(AppScreen.PostDetail(it))
+                                    openPostWithSponsorGateCheck(it)
                                 }
                             },
                             onToggleFavorite = { viewModel.toggleFavorite(it) },
@@ -475,10 +591,10 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
                         )
                         is AppScreen.Trending -> TrendingScreen(
                             trendingPosts = posts.sortedByDescending { it.clicksCount },
+                            isPaidOrLegendary = isPaidOrLegendary,
                             onPostClick = { postId ->
                                 posts.find { it.id == postId }?.let {
-                                    viewModel.recordPostClick(it.id)
-                                    navigateTo(AppScreen.PostDetail(it))
+                                    openPostWithSponsorGateCheck(it)
                                 }
                             },
                             onDownloadClick = { postId ->
@@ -511,10 +627,7 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
                             allPosts = posts,
                             favoriteIds = favoriteIds,
                             isPaidOrLegendary = isPaidOrLegendary,
-                            onPostClick = {
-                                viewModel.recordPostClick(it.id)
-                                navigateTo(AppScreen.PostDetail(it))
-                            },
+                            onPostClick = { openPostWithSponsorGateCheck(it) },
                             onToggleFavorite = { viewModel.toggleFavorite(it) }
                         )
                         is AppScreen.Gallery -> GalleryScreen(
@@ -533,10 +646,23 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
                         )
                         is AppScreen.Activity -> NotificationsScreen(
                             activities = combinedActivities,
+                            unreadIds = sessionHighlightedUnreadIds + missedNotificationIds,
+                            onMarkAllRead = {
+                                OneSignalManager.markActivitiesAsSeen(combinedActivities.map { it.id }, context)
+                                sessionHighlightedUnreadIds = emptySet()
+                            },
+                            onNavigateToRequests = {
+                                if (isOwnerOrAdmin) navigateTo(AppScreen.Admin) else navigateTo(AppScreen.Requests)
+                            },
+                            onNavigateToAdmin = {
+                                if (isOwnerOrAdmin) navigateTo(AppScreen.Admin) else navigateTo(AppScreen.Requests)
+                            },
+                            onOpenSupportChat = {
+                                if (isOwnerOrAdmin) navigateTo(AppScreen.Admin) else showSupportChatDialog = true
+                            },
                             onSelectPost = { postId ->
                                 posts.find { it.id == postId }?.let {
-                                    viewModel.recordPostClick(it.id)
-                                    navigateTo(AppScreen.PostDetail(it))
+                                    openPostWithSponsorGateCheck(it)
                                 }
                             }
                         )
@@ -585,10 +711,7 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
                                     onRefresh = { viewModel.refreshAll() },
                                     externalSearchQuery = globalSearchQuery,
                                     onViewAllTrending = { navigateRoot(AppScreen.Trending) },
-                                    onPostClick = {
-                                        viewModel.recordPostClick(it.id)
-                                        navigateTo(AppScreen.PostDetail(it))
-                                    },
+                                    onPostClick = { openPostWithSponsorGateCheck(it) },
                                     onToggleFavorite = { viewModel.toggleFavorite(it) }
                                 )
                             }
@@ -652,8 +775,7 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
                                 },
                                 onSelectPost = { postId ->
                                     posts.find { it.id == postId }?.let {
-                                        viewModel.recordPostClick(it.id)
-                                        navigateTo(AppScreen.PostDetail(it))
+                                        openPostWithSponsorGateCheck(it)
                                     }
                                 },
                                 onUpdatePost = { updatedPost, onDone ->
@@ -712,6 +834,10 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
                     onSupportClick = {
                         showMoreSheet = false
                         showSupportChatDialog = true
+                    },
+                    onCheckUpdateClick = {
+                        showMoreSheet = false
+                        VersionGateManager.showTelegramUpdateBar()
                     },
                     isAdmin = isOwnerOrAdmin
                 )

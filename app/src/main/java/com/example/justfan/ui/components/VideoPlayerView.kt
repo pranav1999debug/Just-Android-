@@ -22,6 +22,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
@@ -59,8 +62,26 @@ fun isVideoMediaUrl(url: String?): Boolean {
             pathOnly.endsWith(".m3u8") || pathOnly.contains(".m3u8") ||
             pathOnly.endsWith(".mpd") ||
             pathOnly.endsWith(".avi") ||
-            pathOnly.endsWith(".ts") ||
-            pathOnly.contains("video")
+            pathOnly.endsWith(".ts")
+}
+
+fun resolvePostVideoUrl(post: com.example.justfan.data.model.PostEntity): String? {
+    val candidates = buildList {
+        add(post.imageUrl)
+        addAll(post.contentImages)
+        post.directLinkUrl?.let { add(it) }
+        post.premiumLinkUrl?.let { add(it) }
+        add(post.linkUrl)
+    }
+    return candidates.firstOrNull { isVideoMediaUrl(it) }?.trim()?.takeIf { it.isNotEmpty() }
+}
+
+fun resolvePostThumbnailUrl(post: com.example.justfan.data.model.PostEntity): String? {
+    val candidates = buildList {
+        add(post.imageUrl)
+        addAll(post.contentImages)
+    }
+    return candidates.firstOrNull { it.isNotBlank() && !isVideoMediaUrl(it) }?.trim()
 }
 
 @OptIn(UnstableApi::class)
@@ -70,14 +91,20 @@ fun VideoPlayerView(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var isBuffering by remember { mutableStateOf(true) }
     var isPlaying by remember { mutableStateOf(false) }
     var playbackError by remember { mutableStateOf<String?>(null) }
     var retryTrigger by remember { mutableIntStateOf(0) }
+    var isMuted by remember { mutableStateOf(false) }
 
-    val exoPlayer = remember(videoUrl, retryTrigger) {
-        // Preempt any background inline preview decoder before building the primary player
+    var exoPlayer by remember { mutableStateOf<ExoPlayer?>(null) }
+    var attachedPlayerView by remember { mutableStateOf<PlayerView?>(null) }
+
+    DisposableEffect(videoUrl, retryTrigger, lifecycleOwner) {
         VideoCodecLeaseCoordinator.onPrimaryPlayerStarted()
+        isBuffering = true
+        playbackError = null
 
         val reqHeaders = mutableMapOf(
             "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
@@ -107,7 +134,7 @@ fun VideoPlayerView(
         )
         val mediaSourceFactory = DefaultMediaSourceFactory(cachedDataSourceFactory)
 
-        ExoPlayer.Builder(context, renderersFactory)
+        val player = ExoPlayer.Builder(context, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
             .build()
             .apply {
@@ -128,19 +155,18 @@ fun VideoPlayerView(
                     .build()
 
                 setMediaItem(mediaItem)
+                volume = if (isMuted) 0f else 1f
                 repeatMode = Player.REPEAT_MODE_ALL
                 playWhenReady = true
                 prepare()
             }
-    }
 
-    DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
                 if (playbackState == Player.STATE_READY) {
                     playbackError = null
-                    isPlaying = exoPlayer.isPlaying
+                    isPlaying = player.isPlaying
                 }
                 if (playbackState == Player.STATE_ENDED) {
                     isPlaying = false
@@ -162,21 +188,41 @@ fun VideoPlayerView(
                 } else {
                     error.message ?: "Failed to stream video"
                 }
-                try {
-                    exoPlayer.stop()
-                    exoPlayer.clearMediaItems()
-                } catch (_: Exception) {}
+                runCatching {
+                    attachedPlayerView?.player = null
+                    player.clearVideoSurface()
+                    player.stop()
+                    player.clearMediaItems()
+                }
             }
         }
-        exoPlayer.addListener(listener)
+        player.addListener(listener)
+
+        val lifecycleObserver = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    runCatching { player.playWhenReady = false }
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    if (playbackError == null) {
+                        runCatching { player.playWhenReady = true }
+                    }
+                }
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
+        exoPlayer = player
 
         onDispose {
-            exoPlayer.removeListener(listener)
-            try {
-                exoPlayer.stop()
-                exoPlayer.clearMediaItems()
-                exoPlayer.release()
-            } catch (_: Exception) {}
+            lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
+            player.removeListener(listener)
+            val viewToDetach = attachedPlayerView
+            attachedPlayerView = null
+            if (exoPlayer === player) {
+                exoPlayer = null
+            }
+            safeDetachAndReleaseExoPlayer(player, viewToDetach)
             VideoCodecLeaseCoordinator.onPrimaryPlayerStopped()
         }
     }
@@ -187,25 +233,35 @@ fun VideoPlayerView(
             .clip(RoundedCornerShape(16.dp)),
         contentAlignment = Alignment.Center
     ) {
-        AndroidView(
-            factory = { ctx ->
-                val view = LayoutInflater.from(ctx).inflate(R.layout.layout_player_view, null) as PlayerView
-                view.player = exoPlayer
-                view.useController = true
-                view.controllerShowTimeoutMs = 3000
-                view.controllerAutoShow = true
-                view
-            },
-            update = { playerView ->
-                if (playerView.player !== exoPlayer) {
-                    playerView.player = exoPlayer
-                }
-            },
-            onRelease = { playerView ->
-                playerView.player = null
-            },
-            modifier = Modifier.fillMaxSize()
-        )
+        val activePlayer = exoPlayer
+        if (activePlayer != null) {
+            AndroidView(
+                factory = { ctx ->
+                    val view = LayoutInflater.from(ctx).inflate(R.layout.layout_player_view, null) as PlayerView
+                    view.useController = true
+                    view.controllerShowTimeoutMs = 3000
+                    view.controllerAutoShow = true
+                    view.player = activePlayer
+                    attachedPlayerView = view
+                    view
+                },
+                update = { playerView ->
+                    attachedPlayerView = playerView
+                    if (playerView.player !== activePlayer) {
+                        playerView.player = activePlayer
+                    }
+                },
+                onRelease = { playerView ->
+                    if (attachedPlayerView === playerView) {
+                        attachedPlayerView = null
+                    }
+                    runCatching {
+                        playerView.player = null
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+        }
 
         // Buffering indicator
         if (isBuffering && playbackError == null) {
@@ -244,12 +300,10 @@ fun VideoPlayerView(
                 )
             }
 
-            var isMuted by remember { mutableStateOf(false) }
-
             IconButton(
                 onClick = {
                     isMuted = !isMuted
-                    exoPlayer.volume = if (isMuted) 0f else 1f
+                    exoPlayer?.volume = if (isMuted) 0f else 1f
                 },
                 colors = IconButtonDefaults.iconButtonColors(
                     containerColor = Color.Black.copy(alpha = 0.6f),

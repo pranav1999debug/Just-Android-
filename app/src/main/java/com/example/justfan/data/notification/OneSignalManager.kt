@@ -47,7 +47,11 @@ object OneSignalManager {
     private const val TAG = "OneSignalManager"
     const val APP_ID = "1fbba4bb-4446-4bae-829d-36a74cd95adb"
     private const val PREFS = "onesignal_prefs"
+    private const val READ_PREFS = "justfan_notification_read_prefs"
     private const val KEY_REST_API_KEY = "onesignal_rest_api_key"
+    private const val KEY_SEEN_ACTIVITY_IDS = "seen_activity_ids"
+    private const val KEY_ALERTED_ACTIVITY_IDS = "alerted_activity_ids"
+    private const val KEY_BASELINE_INITIALIZED = "activity_baseline_initialized_v2"
     private const val CHANNEL_ID = "justfan_push_alerts"
     private const val CHANNEL_NAME = "JUSTFAN Push Notifications"
 
@@ -58,6 +62,11 @@ object OneSignalManager {
 
     private val _liveEvents = MutableStateFlow<List<ActivityEntity>>(emptyList())
     val liveEvents: StateFlow<List<ActivityEntity>> = _liveEvents.asStateFlow()
+
+    private val _seenActivityIds = MutableStateFlow<Set<String>>(emptySet())
+    val seenActivityIds: StateFlow<Set<String>> = _seenActivityIds.asStateFlow()
+
+    private val alertedActivityIds = mutableSetOf<String>()
 
     private val _permissionGranted = MutableStateFlow(false)
     val permissionGranted: StateFlow<Boolean> = _permissionGranted.asStateFlow()
@@ -88,12 +97,85 @@ object OneSignalManager {
 
     fun getAppId(): String = APP_ID
 
+    private fun loadNotificationTrackingPrefs(context: Context) {
+        val prefs = context.getSharedPreferences(READ_PREFS, Context.MODE_PRIVATE)
+        val savedSeen = prefs.getStringSet(KEY_SEEN_ACTIVITY_IDS, emptySet()).orEmpty()
+        val savedAlerted = prefs.getStringSet(KEY_ALERTED_ACTIVITY_IDS, emptySet()).orEmpty()
+        _seenActivityIds.value = savedSeen.toSet()
+        synchronized(alertedActivityIds) {
+            alertedActivityIds.clear()
+            alertedActivityIds.addAll(savedAlerted)
+        }
+    }
+
+    fun isActivityBaselineInitialized(context: Context? = null): Boolean {
+        val ctx = context ?: appContext ?: return false
+        return ctx.getSharedPreferences(READ_PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_BASELINE_INITIALIZED, false)
+    }
+
+    fun setActivityBaselineInitialized(context: Context? = null) {
+        val ctx = context ?: appContext ?: return
+        ctx.getSharedPreferences(READ_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_BASELINE_INITIALIZED, true)
+            .apply()
+    }
+
+    fun hasBeenAlertedOnDevice(activityId: String): Boolean {
+        synchronized(alertedActivityIds) {
+            return activityId in alertedActivityIds
+        }
+    }
+
+    fun markAlertedOnDevice(activityId: String, context: Context? = null) {
+        if (activityId.isBlank()) return
+        val snapshot: Set<String>
+        synchronized(alertedActivityIds) {
+            alertedActivityIds.add(activityId)
+            snapshot = alertedActivityIds.toSet()
+        }
+        val ctx = context ?: appContext ?: return
+        ctx.getSharedPreferences(READ_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putStringSet(KEY_ALERTED_ACTIVITY_IDS, snapshot)
+            .apply()
+    }
+
+    fun markBatchAlertedOnDevice(ids: Collection<String>, context: Context? = null) {
+        if (ids.isEmpty()) return
+        val snapshot: Set<String>
+        synchronized(alertedActivityIds) {
+            alertedActivityIds.addAll(ids.filter { it.isNotBlank() })
+            snapshot = alertedActivityIds.toSet()
+        }
+        val ctx = context ?: appContext ?: return
+        ctx.getSharedPreferences(READ_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putStringSet(KEY_ALERTED_ACTIVITY_IDS, snapshot)
+            .apply()
+    }
+
+    fun markActivitiesAsSeen(ids: Collection<String>, context: Context? = null) {
+        val cleanIds = ids.filter { it.isNotBlank() }
+        if (cleanIds.isEmpty()) return
+        val updatedSeen = (_seenActivityIds.value + cleanIds).toSet()
+        _seenActivityIds.value = updatedSeen
+        markBatchAlertedOnDevice(cleanIds, context)
+        val ctx = context ?: appContext ?: return
+        ctx.getSharedPreferences(READ_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putStringSet(KEY_SEEN_ACTIVITY_IDS, updatedSeen)
+            .apply()
+    }
+
     fun initialize(context: Context) {
         if (initialized) return
         val appCtx = context.applicationContext
         appContext = appCtx
         initialized = true
 
+        loadNotificationTrackingPrefs(appCtx)
         createNotificationChannel(appCtx)
 
         try {
@@ -676,27 +758,31 @@ object OneSignalManager {
         type: String,
         title: String,
         body: String,
-        targetPostId: String? = null
+        targetPostId: String? = null,
+        id: String? = null,
+        createdAt: Long = System.currentTimeMillis()
     ) {
+        val resolvedId = id?.trim()?.takeIf { it.isNotEmpty() } ?: "push_${UUID.randomUUID()}"
         val event = ActivityEntity(
-            id = UUID.randomUUID().toString(),
+            id = resolvedId,
             type = type,
             title = title,
             body = body,
             targetPostId = targetPostId,
-            createdAt = System.currentTimeMillis()
+            createdAt = createdAt
         )
-        _liveEvents.value = (listOf(event) + _liveEvents.value).take(100)
+        val filtered = _liveEvents.value.filterNot { it.id == resolvedId }
+        _liveEvents.value = (listOf(event) + filtered).take(100)
     }
 
-    private fun showLocalSystemNotification(
+    fun showLocalSystemNotification(
         context: Context?,
         title: String,
         message: String,
         targetPostId: String? = null,
         targetScreen: String? = null
     ) {
-        val ctx = context ?: return
+        val ctx = context ?: appContext ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val hasPerm = ContextCompat.checkSelfPermission(
                 ctx,
@@ -777,6 +863,12 @@ object OneSignalManager {
 
         if (candidateKeys.isEmpty()) {
             try {
+                com.example.justfan.data.remote.ApiKeyPoolManager.syncPoolsFromSecretsStore()
+                com.example.justfan.data.remote.ApiKeyPoolManager.getOrderedCandidateKeys(
+                    com.example.justfan.data.remote.ApiServiceType.ONESIGNAL
+                ).forEach { k ->
+                    if (k.isNotBlank() && k !in candidateKeys) candidateKeys.add(k)
+                }
                 listOf(
                     "onesignal_rest_api_key",
                     "onesignal_api_key",

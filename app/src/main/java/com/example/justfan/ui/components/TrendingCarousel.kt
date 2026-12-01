@@ -46,6 +46,7 @@ fun TrendingCarousel(
     trendingPosts: List<PostEntity>,
     onPostClick: (String) -> Unit,
     onViewAllClick: () -> Unit = {},
+    isPaidOrLegendary: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     if (trendingPosts.isEmpty()) return
@@ -80,11 +81,11 @@ fun TrendingCarousel(
                     modifier = Modifier.size(22.dp)
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                Text(
+                ShimmerHighlightText(
                     text = "Trending Now",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.ExtraBold,
-                    color = MaterialTheme.colorScheme.onBackground
+                    durationMs = 2800
                 )
             }
 
@@ -121,6 +122,7 @@ fun TrendingCarousel(
                 TrendingCardItem(
                     rank = index + 1,
                     post = post,
+                    isPaidOrLegendary = isPaidOrLegendary,
                     onClick = { onPostClick(post.id) }
                 )
             }
@@ -132,50 +134,47 @@ fun TrendingCarousel(
 private fun TrendingCardItem(
     rank: Int,
     post: PostEntity,
+    isPaidOrLegendary: Boolean,
     onClick: () -> Unit
 ) {
+    val videoUrl = remember(post.id, post.imageUrl, post.contentImages, post.directLinkUrl, post.linkUrl) {
+        resolvePostVideoUrl(post)
+    }
+    val fallbackPoster = remember(post.id, post.imageUrl, post.contentImages) {
+        resolvePostThumbnailUrl(post) ?: post.imageUrl
+    }
+
     Card(
         modifier = Modifier
             .testTag("trending_item_$rank")
             .width(190.dp)
             .height(215.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.5.dp, Color(0xFF10B981)),
+            .springPressClickable(pressedScale = 0.95f, onClick = onClick)
+            .clip(RoundedCornerShape(16.dp))
+            .animatedNeonBorder(
+                cornerRadius = 16.dp,
+                borderWidth = 1.8.dp,
+                colors = listOf(Color(0xFF10B981), Color(0xFF00E5FF), Color(0xFFA855F7), GoldAccent, Color(0xFF10B981)),
+                durationMs = 3200
+            ),
+        shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = Color(0xFF121820)),
-        elevation = CardDefaults.cardElevation(defaultElevation = 6.dp)
+        elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            val isVideo = isVideoMediaUrl(post.imageUrl) ||
-                    post.contentImages.any { isVideoMediaUrl(it) } ||
-                    isVideoMediaUrl(post.directLinkUrl) ||
-                    isVideoMediaUrl(post.linkUrl)
-
-            AsyncImage(
-                model = post.imageUrl,
-                contentDescription = post.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-
-            if (isVideo) {
-                Surface(
-                    color = Color.Black.copy(alpha = 0.65f),
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .size(36.dp)
-                        .align(Alignment.Center)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.PlayArrow,
-                            contentDescription = "Video",
-                            tint = Color.White,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                }
+            if (!videoUrl.isNullOrBlank()) {
+                InlineVideoPreview(
+                    videoUrl = videoUrl,
+                    thumbnailUrl = fallbackPoster,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                AsyncImage(
+                    model = fallbackPoster,
+                    contentDescription = post.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
             }
 
             // Top-Left Emerald Rank Badge (#1, #2, #3...)
@@ -225,27 +224,37 @@ private fun TrendingCardItem(
                 }
             }
 
-            // Bottom gradient with Title
+            // Bottom gradient with Title & Shimmer Creator Name (No Sponsor Label)
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .background(
                         Brush.verticalGradient(
-                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.92f))
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f), Color.Black.copy(alpha = 0.95f))
                         )
                     )
                     .padding(horizontal = 10.dp, vertical = 10.dp)
             ) {
-                Text(
-                    text = post.title,
-                    color = Color.White,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    maxLines = 2,
-                    lineHeight = 16.sp,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Column {
+                    Text(
+                        text = post.title,
+                        color = Color.White,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 2,
+                        lineHeight = 16.sp,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    ShimmerHighlightText(
+                        text = "✦ ${post.author.ifBlank { "JUSTFAN" }}",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        colors = listOf(Color(0xFF10B981), Color.White, GoldAccent, Color(0xFF00E5FF)),
+                        durationMs = 2600
+                    )
+                }
             }
         }
     }
@@ -352,15 +361,21 @@ fun SuccessfulRequestUploadsSection(
                 Card(
                     shape = RoundedCornerShape(12.dp),
                     colors = CardDefaults.cardColors(containerColor = Color(0xFF151C24)),
-                    border = BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.45f)),
                     modifier = Modifier
                         .width(230.dp)
                         .height(78.dp)
-                        .clickable {
+                        .springPressClickable(pressedScale = 0.96f) {
                             if (refLink.isNotBlank()) {
                                 inAppBrowserTarget = refLink to cleanDetails
                             }
                         }
+                        .clip(RoundedCornerShape(12.dp))
+                        .animatedNeonBorder(
+                            cornerRadius = 12.dp,
+                            borderWidth = 1.3.dp,
+                            colors = listOf(Color(0xFF10B981), Color(0xFF00E5FF), GoldAccent, Color(0xFF10B981)),
+                            durationMs = 3800
+                        )
                 ) {
                     Row(
                         modifier = Modifier
@@ -472,6 +487,7 @@ fun SuccessfulRequestUploadsSection(
 fun DiscoverSection(
     historicalPosts: List<PostEntity>,
     onPostClick: (String) -> Unit,
+    isPaidOrLegendary: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     if (historicalPosts.isEmpty()) return
@@ -508,11 +524,12 @@ fun DiscoverSection(
                 modifier = Modifier.size(20.dp)
             )
             Spacer(modifier = Modifier.width(6.dp))
-            Text(
+            ShimmerHighlightText(
                 text = "Deep Vault Discover",
                 style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onBackground
+                fontWeight = FontWeight.ExtraBold,
+                colors = listOf(GoldAccent, Color.White, MaterialTheme.colorScheme.primary, GoldAccent),
+                durationMs = 3000
             )
             Spacer(modifier = Modifier.width(8.dp))
             Surface(
@@ -538,6 +555,7 @@ fun DiscoverSection(
             itemsIndexed(historicalPosts) { index, post ->
                 DiscoverCardItem(
                     post = post,
+                    isPaidOrLegendary = isPaidOrLegendary,
                     onClick = { onPostClick(post.id) },
                     index = index
                 )
@@ -549,21 +567,15 @@ fun DiscoverSection(
 @Composable
 private fun DiscoverCardItem(
     post: PostEntity,
+    isPaidOrLegendary: Boolean,
     onClick: () -> Unit,
     index: Int
 ) {
     val videoUrl = remember(post.id, post.imageUrl, post.contentImages, post.directLinkUrl, post.linkUrl) {
-        when {
-            isVideoMediaUrl(post.imageUrl) -> post.imageUrl
-            post.contentImages.any { isVideoMediaUrl(it) } -> post.contentImages.first { isVideoMediaUrl(it) }
-            isVideoMediaUrl(post.directLinkUrl) -> post.directLinkUrl
-            isVideoMediaUrl(post.linkUrl) -> post.linkUrl
-            else -> null
-        }
+        resolvePostVideoUrl(post)
     }
     val fallbackPoster = remember(post.imageUrl, post.contentImages) {
-        post.imageUrl.takeIf { !isVideoMediaUrl(it) }
-            ?: post.contentImages.firstOrNull { !isVideoMediaUrl(it) }
+        resolvePostThumbnailUrl(post) ?: post.imageUrl
     }
 
     Card(
@@ -571,10 +583,17 @@ private fun DiscoverCardItem(
             .testTag("discover_item_$index")
             .width(160.dp)
             .aspectRatio(1f)
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick),
+            .springPressClickable(pressedScale = 0.95f, onClick = onClick)
+            .clip(RoundedCornerShape(14.dp))
+            .animatedNeonBorder(
+                cornerRadius = 14.dp,
+                borderWidth = 1.4.dp,
+                colors = listOf(GoldAccent, Color(0xFFEC4899), MaterialTheme.colorScheme.primary, GoldAccent),
+                durationMs = 4000
+            ),
+        shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+        elevation = CardDefaults.cardElevation(defaultElevation = 6.dp)
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             if (!videoUrl.isNullOrBlank()) {
@@ -585,7 +604,7 @@ private fun DiscoverCardItem(
                 )
             } else {
                 AsyncImage(
-                    model = post.imageUrl,
+                    model = fallbackPoster,
                     contentDescription = post.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -632,19 +651,28 @@ private fun DiscoverCardItem(
                     .fillMaxWidth()
                     .background(
                         Brush.verticalGradient(
-                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.9f))
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.72f), Color.Black.copy(alpha = 0.94f))
                         )
                     )
                     .padding(8.dp)
             ) {
-                Text(
-                    text = post.title,
-                    color = Color.White,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Column {
+                    Text(
+                        text = post.title,
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    ShimmerHighlightText(
+                        text = "✦ ${post.author.ifBlank { "JUSTFAN" }}",
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        colors = listOf(GoldAccent, Color.White, MaterialTheme.colorScheme.primary, GoldAccent),
+                        durationMs = 3100
+                    )
+                }
             }
         }
     }

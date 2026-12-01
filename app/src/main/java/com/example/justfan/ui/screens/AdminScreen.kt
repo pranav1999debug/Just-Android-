@@ -2174,18 +2174,14 @@ fun AdminUploadPostTab(
                             premiumLinkUrl = ""
                             directLinkUrl = ""
                         }
-                        if (shouldForwardBuffer) {
+                        if (shouldForwardBuffer && success) {
                             scope.launch {
                                 val bufferRes = BufferClient.forwardPostToSocialMedia(
                                     post = post,
                                     downloadLink = BufferClient.DEFAULT_SOCIAL_DOWNLOAD_LINK
                                 )
                                 isPublishing = false
-                                val dbMsg = if (success) {
-                                    "Published '${post.title}' to Supabase!"
-                                } else {
-                                    "Saved locally (${err ?: "DB sync note"})."
-                                }
+                                val dbMsg = "Verified & published '${post.title}' in Supabase public.posts! ✓"
                                 statusBanner = bufferRes.fold(
                                     onSuccess = { res ->
                                         "$dbMsg Forwarded to Buffer (${res.channelNames.joinToString(", ")}) with link ${BufferClient.DEFAULT_SOCIAL_DOWNLOAD_LINK}! ✓"
@@ -2198,9 +2194,14 @@ fun AdminUploadPostTab(
                         } else {
                             isPublishing = false
                             if (success) {
-                                statusBanner = "Published '${post.title}' to Supabase database! ✓"
+                                statusBanner = "Verified & published '${post.title}' in Supabase public.posts database! ✓"
                             } else {
-                                statusBanner = "Saved locally. Remote DB status: ${err ?: "Requires Supabase Auth session"}"
+                                statusBanner = "❌ Database upload failed (post NOT saved): ${err ?: "Could not verify row in public.posts"}"
+                                Toast.makeText(
+                                    context,
+                                    "Upload failed: ${err ?: "Not saved in public.posts"}",
+                                    Toast.LENGTH_LONG
+                                ).show()
                             }
                         }
                     }
@@ -2300,8 +2301,15 @@ fun AdminUploadPostTab(
             initialPost = editingPost,
             onDismiss = { editingPost = null },
             onSave = { updated ->
-                onUpdatePost(updated) {
-                    editingPost = null
+                onUpdatePost(updated) { success ->
+                    if (success) {
+                        editingPost = null
+                        statusBanner = "Verified & updated '${updated.title}' in Supabase public.posts! ✓"
+                        Toast.makeText(context, "Updated in Supabase public.posts! ✓", Toast.LENGTH_SHORT).show()
+                    } else {
+                        statusBanner = "❌ Database update failed for '${updated.title}' (not updated in public.posts)."
+                        Toast.makeText(context, "Update failed in Supabase public.posts", Toast.LENGTH_LONG).show()
+                    }
                 }
             },
             onDelete = { id ->

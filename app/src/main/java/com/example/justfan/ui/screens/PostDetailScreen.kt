@@ -42,12 +42,15 @@ import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.example.justfan.data.model.CommentEntity
 import com.example.justfan.data.model.PostEntity
-import com.example.justfan.ui.components.AdBannerSection
+import com.example.justfan.ui.components.HighlightedCreatorBadge
 import com.example.justfan.ui.components.InAppBrowserDialog
 import com.example.justfan.ui.components.InlineVideoPreview
 import com.example.justfan.ui.components.PostEditorDialog
+import com.example.justfan.ui.components.ShimmerHighlightText
 import com.example.justfan.ui.components.VideoPlayerView
+import com.example.justfan.ui.components.animatedNeonBorder
 import com.example.justfan.ui.components.isVideoMediaUrl
+import com.example.justfan.ui.components.springPressClickable
 import com.example.justfan.ui.theme.DangerRed
 import com.example.justfan.ui.theme.GoldAccent
 import com.example.justfan.ui.theme.ThemeEmerald
@@ -433,14 +436,12 @@ fun PostDetailScreen(
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "Published by ${post.author}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                        fontWeight = FontWeight.SemiBold
+                    Spacer(modifier = Modifier.height(6.dp))
+                    HighlightedCreatorBadge(
+                        authorName = "Published by ${post.author}",
+                        compact = false
                     )
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
                     @OptIn(ExperimentalLayoutApi::class)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -553,11 +554,6 @@ fun PostDetailScreen(
                         }
                     }
                 }
-            }
-
-            // Advertisement Section on Content Page
-            item {
-                AdBannerSection()
             }
 
             // 3 Download Action Buttons (Opens inside In-App Browser by default)
@@ -956,8 +952,13 @@ fun PostDetailScreen(
                                 modifier = Modifier
                                     .width(140.dp)
                                     .height(180.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable { onSelectPost(sim.id) }
+                                    .springPressClickable(pressedScale = 0.95f) { onSelectPost(sim.id) }
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .animatedNeonBorder(
+                                        cornerRadius = 12.dp,
+                                        borderWidth = 1.3.dp,
+                                        durationMs = 4200
+                                    )
                             ) {
                                 Box(modifier = Modifier.fillMaxSize()) {
                                     val videoUrl = postVideoUrl(sim)
@@ -979,14 +980,16 @@ fun PostDetailScreen(
                                         modifier = Modifier
                                             .align(Alignment.BottomCenter)
                                             .fillMaxWidth()
-                                            .background(Color.Black.copy(alpha = 0.7f))
+                                            .background(Color.Black.copy(alpha = 0.8f))
                                             .padding(6.dp)
                                     ) {
                                         Text(
                                             text = sim.title,
                                             color = Color.White,
                                             fontSize = 11.sp,
-                                            maxLines = 1
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
@@ -1009,10 +1012,10 @@ fun PostDetailScreen(
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(20.dp)
                         )
-                        Text(
+                        ShimmerHighlightText(
                             text = "Discover More",
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.ExtraBold
                         )
                     }
                 }
@@ -1023,8 +1026,13 @@ fun PostDetailScreen(
                                 modifier = Modifier
                                     .width(140.dp)
                                     .height(180.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable { onSelectPost(disc.id) }
+                                    .springPressClickable(pressedScale = 0.95f) { onSelectPost(disc.id) }
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .animatedNeonBorder(
+                                        cornerRadius = 12.dp,
+                                        borderWidth = 1.3.dp,
+                                        durationMs = 4000
+                                    )
                             ) {
                                 Box(modifier = Modifier.fillMaxSize()) {
                                     val videoUrl = postVideoUrl(disc)
@@ -1064,13 +1072,14 @@ fun PostDetailScreen(
                                         modifier = Modifier
                                             .align(Alignment.BottomCenter)
                                             .fillMaxWidth()
-                                            .background(Color.Black.copy(alpha = 0.75f))
+                                            .background(Color.Black.copy(alpha = 0.8f))
                                             .padding(6.dp)
                                     ) {
                                         Text(
                                             text = disc.title,
                                             color = Color.White,
                                             fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -1095,10 +1104,10 @@ fun PostDetailScreen(
                             tint = DangerRed,
                             modifier = Modifier.size(20.dp)
                         )
-                        Text(
+                        ShimmerHighlightText(
                             text = "Trending Content",
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.ExtraBold
                         )
                     }
                 }
@@ -1109,8 +1118,13 @@ fun PostDetailScreen(
                                 modifier = Modifier
                                     .width(140.dp)
                                     .height(180.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable { onSelectPost(tr.id) }
+                                    .springPressClickable(pressedScale = 0.95f) { onSelectPost(tr.id) }
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .animatedNeonBorder(
+                                        cornerRadius = 12.dp,
+                                        borderWidth = 1.3.dp,
+                                        durationMs = 3600
+                                    )
                             ) {
                                 Box(modifier = Modifier.fillMaxSize()) {
                                     val videoUrl = postVideoUrl(tr)
@@ -1150,13 +1164,14 @@ fun PostDetailScreen(
                                         modifier = Modifier
                                             .align(Alignment.BottomCenter)
                                             .fillMaxWidth()
-                                            .background(Color.Black.copy(alpha = 0.75f))
+                                            .background(Color.Black.copy(alpha = 0.8f))
                                             .padding(6.dp)
                                     ) {
                                         Text(
                                             text = tr.title,
                                             color = Color.White,
                                             fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -1196,12 +1211,20 @@ fun PostDetailScreen(
             onDismiss = { isEditDialogOpen = false },
             onSave = { updatedPost ->
                 onUpdatePost(updatedPost) { success ->
-                    isEditDialogOpen = false
-                    Toast.makeText(
-                        context,
-                        if (success) "Post updated in Supabase database! ✓" else "Post updated locally ✓",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    if (success) {
+                        isEditDialogOpen = false
+                        Toast.makeText(
+                            context,
+                            "Post verified & updated in Supabase public.posts! ✓",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    } else {
+                        Toast.makeText(
+                            context,
+                            "Update failed: Post was not updated in Supabase public.posts.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
                 }
             },
             onDelete = { postId ->

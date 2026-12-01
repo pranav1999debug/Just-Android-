@@ -29,6 +29,7 @@ fun MoreBottomSheet(
     onAdminClick: () -> Unit = {},
     onSettingsClick: () -> Unit,
     onSupportClick: () -> Unit = {},
+    onCheckUpdateClick: () -> Unit = {},
     onUploadGalleryClick: () -> Unit = {},
     isAdmin: Boolean = false,
     modifier: Modifier = Modifier
@@ -126,7 +127,15 @@ fun MoreBottomSheet(
                 onClick = onSupportClick
             )
 
-            // 7. Settings
+            // 7. In-App Update (Telegram-Style Updater)
+            MoreMenuItem(
+                icon = Icons.Default.SystemUpdate,
+                title = "In-App Package Update (No Data Loss)",
+                testTag = "more_item_update",
+                onClick = onCheckUpdateClick
+            )
+
+            // 8. Settings
             MoreMenuItem(
                 icon = Icons.Default.Settings,
                 title = "Settings",

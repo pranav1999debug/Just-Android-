@@ -267,6 +267,14 @@ object OperaVpnAndChromeBridge {
                 cleanUrl.contains("challenges.cloudflare.com")
     }
 
+    /** Returns true for teraboxlinks.com and any of its subdomains. */
+    fun isChromeRequiredUrl(url: String?): Boolean {
+        val host = runCatching { Uri.parse(url?.trim().orEmpty()).host?.lowercase() }
+            .getOrNull()
+            .orEmpty()
+        return host == "teraboxlinks.com" || host.endsWith(".teraboxlinks.com")
+    }
+
     /**
      * Renders the URL as an in-app extension of the Chrome Browser using Android Custom Tabs.
      * Shares Chrome's real TLS stack, HTTP/3 engine, cookies, and Cloudflare Turnstile clearance.

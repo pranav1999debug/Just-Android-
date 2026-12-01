@@ -61,6 +61,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.justfan.ui.theme.GoldAccent
+import com.example.justfan.util.OperaVpnAndChromeBridge
 import kotlinx.coroutines.delay
 
 const val DEFAULT_AD_SECTION_URL = "https://auctionr.org/4/a2c578045fd02d76e950faa4165ee6d5"
@@ -312,6 +313,12 @@ fun AdBannerSection(
                                         val clickedUrl = request?.url?.toString().orEmpty()
                                         if (clickedUrl.isBlank()) return false
                                         if (request?.hasGesture() == true) {
+                                            if (OperaVpnAndChromeBridge.isChromeRequiredUrl(clickedUrl)) {
+                                                val browserContext = view?.context ?: return true
+                                                OperaVpnAndChromeBridge.openInChromeExtensionTab(browserContext, clickedUrl)
+                                                inAppBrowserTargetUrl = null
+                                                return true
+                                            }
                                             inAppBrowserTargetUrl = clickedUrl
                                             return true
                                         }

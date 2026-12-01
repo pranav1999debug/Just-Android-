@@ -155,6 +155,13 @@ fun InAppBrowserDialog(
         }
     }
 
+    LaunchedEffect(normalizedInitialUrl) {
+        if (OperaVpnAndChromeBridge.isChromeRequiredUrl(normalizedInitialUrl)) {
+            OperaVpnAndChromeBridge.openInChromeExtensionTab(context, normalizedInitialUrl)
+            onDismiss()
+        }
+    }
+
     // Pre-resolve host over encrypted DNS-over-HTTPS when Opera VPN Shield is active
     LaunchedEffect(currentUrl, isVpnEnabled) {
         if (isVpnEnabled) {
@@ -611,6 +618,11 @@ fun InAppBrowserDialog(
                                                 val targetUri = request?.url ?: return false
                                                 val scheme = targetUri.scheme?.lowercase().orEmpty()
                                                 if (scheme == "http" || scheme == "https") {
+                                                    if (OperaVpnAndChromeBridge.isChromeRequiredUrl(targetUri.toString())) {
+                                                        OperaVpnAndChromeBridge.openInChromeExtensionTab(context, targetUri.toString())
+                                                        onDismiss()
+                                                        return true
+                                                    }
                                                     // Let WebView handle HTTP/HTTPS navigations natively without aborting in-flight TLS sockets
                                                     return false
                                                 }

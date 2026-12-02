@@ -194,13 +194,15 @@ fun TrendingScreen(
                         IconButton(
                             onClick = {
                                 onDownloadClick(post.id)
-                                val url = post.linkUrl.ifBlank { post.imageUrl }
-                                com.example.justfan.util.DownloadHelper.enqueueDownload(
-                                    context = context,
-                                    url = url,
-                                    title = post.title,
-                                    isPremium = !post.isFree
-                                )
+                                val url = post.linkUrl.trim()
+                                if (url.isNotBlank()) {
+                                    com.example.justfan.util.DownloadHelper.enqueueDownload(
+                                        context = context,
+                                        url = url,
+                                        title = post.title,
+                                        isPremium = !post.isFree
+                                    )
+                                }
                             },
                             modifier = Modifier.testTag("trending_download_$rank")
                         ) {

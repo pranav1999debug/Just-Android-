@@ -8,14 +8,14 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 /**
- * Manages the 10-second external sponsor ad gate for Free content with a 30-minute unlock window.
+ * Manages the 15-second external sponsor ad gate for Free content with a 30-minute unlock window.
  *
  * Flow:
  * - Free content cards display the label "Opens a sponsor page first" when locked.
  * - When a Free user taps a Free post, saves the tapped content ID and timestamp in SharedPreferences
  *   and opens [SPONSOR_URL] in the external browser via [Intent.ACTION_VIEW].
  * - In the Activity/App onResume, if a pending content ID exists:
- *   - If at least 10 seconds have passed, unlocks Free content for 30 minutes and opens that content.
+ *   - If at least 15 seconds have passed, unlocks Free content for 30 minutes and opens that content.
  *   - If less than 10 seconds have passed, shows a Toast asking the user to stay on the sponsor page
  *     and keeps the content locked.
  * - Premium users (Pro, Legendary, Admin) skip the gate completely.
@@ -28,7 +28,7 @@ object SponsorAdGateManager {
     private const val KEY_PENDING_TIMESTAMP_MS = "pending_ad_gate_timestamp_ms"
     private const val KEY_UNLOCKED_UNTIL_MS = "ad_gate_unlocked_until_ms"
 
-    const val REQUIRED_STAY_DURATION_MS = 10_000L // 10 seconds
+    const val REQUIRED_STAY_DURATION_MS = 15_000L // 15 seconds
     const val UNLOCK_WINDOW_DURATION_MS = 30L * 60L * 1000L // 30 minutes
 
     private val _unlockedUntilMs = MutableStateFlow(0L)
@@ -77,7 +77,7 @@ object SponsorAdGateManager {
 
         Toast.makeText(
             context,
-            "Opens a sponsor page first — stay at least 10 seconds to unlock free content for 30 minutes.",
+            "Opens a sponsor page first — stay at least 15 seconds to unlock free content for 30 minutes.",
             Toast.LENGTH_SHORT
         ).show()
 
@@ -134,7 +134,7 @@ object SponsorAdGateManager {
 
             Toast.makeText(
                 context,
-                "Please stay on the sponsor page for at least 10 seconds (${remainingSeconds}s more needed) to unlock this content.",
+                "Please stay on the sponsor page for at least 15 seconds (${remainingSeconds}s more needed) to unlock this content.",
                 Toast.LENGTH_LONG
             ).show()
         }

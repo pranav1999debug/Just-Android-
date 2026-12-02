@@ -144,6 +144,17 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
         SupabaseClient.recordActivitySession(getDeviceId(context), userProfile.id.takeUnless { it == "guest_user" }, userProfile.email, Locale.getDefault().country)
     }
 
+    LaunchedEffect(userProfile.id, userProfile.email, versionGateState) {
+        if (versionGateState !is VersionGateState.Checking && versionGateState !is VersionGateState.UpdateRequired) {
+            SupabaseClient.recordActivitySession(
+                getDeviceId(context),
+                userProfile.id.takeUnless { it == "guest_user" },
+                userProfile.email,
+                Locale.getDefault().country
+            )
+        }
+    }
+
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {

@@ -11,12 +11,14 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -55,6 +57,9 @@ import com.example.justfan.ui.theme.DangerRed
 import com.example.justfan.ui.theme.GoldAccent
 import com.example.justfan.ui.theme.ThemeEmerald
 import com.example.justfan.util.RichPostShareHelper
+import com.example.justfan.util.OperaVpnAndChromeBridge
+import com.example.justfan.util.SponsorAdGateManager
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private fun postVideoUrl(post: PostEntity): String? = (
@@ -111,6 +116,7 @@ fun PostDetailScreen(
     var isDescExpanded by remember { mutableStateOf(false) }
     var inAppBrowserUrl by remember { mutableStateOf<String?>(null) }
     var inAppBrowserTitle by remember { mutableStateOf("In-App Browser") }
+    var showFreeRewardDialog by remember { mutableStateOf(false) }
 
     // Collect all images AND videos in order so posts with e.g. 3 images + 1 video display all 4 items
     val mediaItems = remember(post) {
@@ -167,6 +173,18 @@ fun PostDetailScreen(
 
     val shareDeepLinkUrl = remember(post.id) {
         RichPostShareHelper.buildCompletePostShareUrl(post)
+    }
+
+    if (showFreeRewardDialog && post.linkUrl.isNotBlank()) {
+        RewardedFreeDownloadDialog(
+            onRewardGranted = {
+                showFreeRewardDialog = false
+                onDownloadClick(post.id, "ads")
+                inAppBrowserTitle = "${post.title} — Download (Ads)"
+                inAppBrowserUrl = post.linkUrl.trim()
+            },
+            onDismiss = { showFreeRewardDialog = false }
+        )
     }
 
     Scaffold(
@@ -556,7 +574,7 @@ fun PostDetailScreen(
                 }
             }
 
-            // 3 Download Action Buttons (Opens inside In-App Browser by default)
+            // Only real links get buttons. Actions stay compact and share one horizontal row.
             item {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
@@ -592,107 +610,76 @@ fun PostDetailScreen(
                             }
                         }
 
-                        // 1st Button: Download (Ads) => link_url from supabase
-                        val adsUrl = post.linkUrl.ifBlank { post.imageUrl }
-                        DownloadActionButton(
-                            title = "Download (Ads)",
-                            subtitle = "Free Access • Opens Inside App Browser",
-                            icon = Icons.Default.Download,
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary,
-                            badge = "FREE",
-                            testTag = "detail_download_ads_button",
-                            onClick = {
-                                onDownloadClick(post.id, "ads")
-                                if (adsUrl.isNotBlank()) {
-                                    inAppBrowserTitle = "${post.title} — Download (Ads)"
-                                    inAppBrowserUrl = adsUrl
-                                } else {
-                                    Toast.makeText(context, "Download (Ads) link is unavailable", Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                            onCopy = {
-                                onDownloadClick(post.id, "ads_copy")
-                                copyToClipboard(context, adsUrl, "Ad Download link copied to clipboard")
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            val freeUrl = post.linkUrl.trim()
+                            if (freeUrl.isNotBlank()) {
+                                CompactDownloadActionButton(
+                                    title = "Free",
+                                    icon = Icons.Default.Download,
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                                    badge = "15s AD",
+                                    testTag = "detail_download_ads_button",
+                                    onClick = { showFreeRewardDialog = true },
+                                    onCopy = { copyToClipboard(context, freeUrl, "Free link copied to clipboard") }
+                                )
                             }
-                        )
 
-                        // 2nd Button: Premium => premium_link_url from supabase
-                        val premiumUrl = if (!post.premiumLinkUrl.isNullOrBlank()) post.premiumLinkUrl else post.linkUrl
-                        DownloadActionButton(
-                            title = "Premium",
-                            subtitle = if (!post.premiumLinkUrl.isNullOrBlank()) "High-Speed Direct • 4K Uncompressed (In-App)" else "Premium Access Link (In-App)",
-                            icon = Icons.Default.Diamond,
-                            containerColor = GoldAccent,
-                            contentColor = Color.Black,
-                            badge = "VIP",
-                            testTag = "detail_download_premium_button",
-                            onClick = {
-                                onDownloadClick(post.id, "premium")
-                                if (premiumUrl.isNotBlank()) {
-                                    inAppBrowserTitle = "${post.title} — Premium"
-                                    inAppBrowserUrl = premiumUrl
-                                } else {
-                                    Toast.makeText(context, "Premium link is unavailable", Toast.LENGTH_SHORT).show()
-                                }
-                            },
-                            onCopy = {
-                                onDownloadClick(post.id, "premium_copy")
-                                copyToClipboard(context, premiumUrl, "Premium link copied to clipboard")
-                            }
-                        )
-
-                        // 3rd Button: Direct Download => Accessible to Pro (1 Month) and Legendary (Lifetime); Free users navigate to Payment Page
-                        val directUrl = if (!post.directLinkUrl.isNullOrBlank()) post.directLinkUrl else post.linkUrl
-                        if (canAccessDirectLink) {
-                            DownloadActionButton(
-                                title = "Direct Download",
-                                subtitle = if (!post.directLinkUrl.isNullOrBlank()) "Instant Mirror • Zero Waiting (In-App Browser)" else "Direct File Link (In-App)",
-                                icon = Icons.Default.Bolt,
-                                containerColor = ThemeEmerald,
-                                contentColor = Color.White,
-                                badge = "PRO / LEGENDARY",
-                                testTag = "detail_download_direct_button",
-                                onClick = {
-                                    onDownloadClick(post.id, "direct")
-                                    if (directUrl.isNotBlank()) {
-                                        inAppBrowserTitle = "${post.title} — Direct Download"
-                                        inAppBrowserUrl = directUrl
-                                    } else {
-                                        Toast.makeText(context, "Direct Download link is unavailable", Toast.LENGTH_SHORT).show()
+                            val premiumUrl = post.premiumLinkUrl?.trim().orEmpty()
+                            if (premiumUrl.isNotBlank()) {
+                                CompactDownloadActionButton(
+                                    title = "Premium",
+                                    icon = Icons.Default.Diamond,
+                                    containerColor = GoldAccent,
+                                    contentColor = Color.Black,
+                                    badge = "VIP",
+                                    testTag = "detail_download_premium_button",
+                                    onClick = {
+                                        onDownloadClick(post.id, "premium")
+                                        inAppBrowserTitle = "${post.title} — Premium"
+                                        inAppBrowserUrl = premiumUrl
+                                    },
+                                    onCopy = {
+                                        onDownloadClick(post.id, "premium_copy")
+                                        copyToClipboard(context, premiumUrl, "Premium link copied to clipboard")
                                     }
-                                },
-                                onCopy = {
-                                    onDownloadClick(post.id, "direct_copy")
-                                    copyToClipboard(context, directUrl, "Direct link copied to clipboard")
-                                }
-                            )
-                        } else {
-                            DownloadActionButton(
-                                title = "Direct Download",
-                                subtitle = "🔒 Unlocked for Pro (1 Month) & Legendary (Lifetime) • Tap to Upgrade",
-                                icon = Icons.Default.Lock,
-                                containerColor = Color(0xFF7C3AED),
-                                contentColor = Color.White,
-                                badge = "PRO / LEGENDARY",
-                                testTag = "detail_download_direct_button",
-                                onClick = {
-                                    Toast.makeText(
-                                        context,
-                                        "Upgrade to Pro or Legendary to unlock Direct Download. Opening payment page...",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                    onNavigateToPricing()
-                                },
-                                onCopy = {
-                                    Toast.makeText(
-                                        context,
-                                        "Upgrade to Pro or Legendary to unlock Direct Download. Opening payment page...",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                    onNavigateToPricing()
-                                }
-                            )
+                                )
+                            }
+
+                            val directUrl = post.directLinkUrl?.trim().orEmpty()
+                            if (directUrl.isNotBlank()) {
+                                CompactDownloadActionButton(
+                                    title = "Direct",
+                                    icon = if (canAccessDirectLink) Icons.Default.Bolt else Icons.Default.Lock,
+                                    containerColor = if (canAccessDirectLink) ThemeEmerald else Color(0xFF7C3AED),
+                                    contentColor = Color.White,
+                                    badge = if (canAccessDirectLink) "PRO" else "UPGRADE",
+                                    testTag = "detail_download_direct_button",
+                                    onClick = {
+                                        if (canAccessDirectLink) {
+                                            onDownloadClick(post.id, "direct")
+                                            inAppBrowserTitle = "${post.title} — Direct Download"
+                                            inAppBrowserUrl = directUrl
+                                        } else {
+                                            Toast.makeText(context, "Upgrade to Pro or Legendary to unlock Direct Download.", Toast.LENGTH_SHORT).show()
+                                            onNavigateToPricing()
+                                        }
+                                    },
+                                    onCopy = {
+                                        if (canAccessDirectLink) {
+                                            onDownloadClick(post.id, "direct_copy")
+                                            copyToClipboard(context, directUrl, "Direct link copied to clipboard")
+                                        } else {
+                                            onNavigateToPricing()
+                                        }
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -1672,6 +1659,111 @@ private fun SwipeableMediaViewerDialog(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactDownloadActionButton(
+    title: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    containerColor: Color,
+    contentColor: Color,
+    badge: String,
+    testTag: String,
+    onClick: () -> Unit,
+    onCopy: () -> Unit
+) {
+    Surface(
+        color = containerColor,
+        shape = RoundedCornerShape(10.dp),
+        shadowElevation = 2.dp,
+        modifier = Modifier
+            .width(142.dp)
+            .clickable { onClick() }
+            .testTag(testTag)
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 8.dp, bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            Icon(icon, contentDescription = title, tint = contentColor, modifier = Modifier.size(19.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, color = contentColor, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
+                Text(badge, color = contentColor.copy(alpha = 0.85f), fontSize = 9.sp, maxLines = 1)
+            }
+            IconButton(onClick = onCopy, modifier = Modifier.size(30.dp)) {
+                Icon(Icons.Default.ContentCopy, contentDescription = "Copy $title link", tint = contentColor.copy(alpha = 0.85f), modifier = Modifier.size(15.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun RewardedFreeDownloadDialog(
+    onRewardGranted: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var secondsRemaining by remember { mutableIntStateOf(15) }
+    var rewardGranted by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        OperaVpnAndChromeBridge.init(context)
+        OperaVpnAndChromeBridge.openInChromeExtensionTab(context, SponsorAdGateManager.SPONSOR_URL)
+        val startedAt = System.currentTimeMillis()
+        while (!rewardGranted) {
+            val remaining = ((15_000L - (System.currentTimeMillis() - startedAt) + 999L) / 1000L)
+                .coerceIn(0L, 15L)
+            secondsRemaining = remaining.toInt()
+            if (remaining <= 0L) {
+                rewardGranted = true
+                break
+            }
+            delay(250L)
+        }
+    }
+
+    LaunchedEffect(rewardGranted) {
+        if (rewardGranted) {
+            delay(900L)
+            onRewardGranted()
+        }
+    }
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(dismissOnBackPress = true, dismissOnClickOutside = false)) {
+        Card(
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            modifier = Modifier.fillMaxWidth().padding(20.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(Icons.Default.PlayArrow, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(34.dp))
+                Text("Sponsor reward", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(
+                    text = if (rewardGranted) "Reward Granted X" else "Keep the sponsor page open to unlock the free download.",
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = if (rewardGranted) "Opening your free link…" else "Wait ${secondsRemaining.coerceAtLeast(1)}",
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontWeight = FontWeight.Black,
+                    color = if (rewardGranted) ThemeEmerald else MaterialTheme.colorScheme.primary
+                )
+                if (!rewardGranted) {
+                    LinearProgressIndicator(
+                        progress = { (15 - secondsRemaining).coerceIn(0, 15) / 15f },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                TextButton(onClick = onDismiss) { Text("Cancel") }
             }
         }
     }

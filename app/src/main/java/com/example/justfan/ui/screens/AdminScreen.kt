@@ -2174,9 +2174,9 @@ fun AdminUploadPostTab(
                         uploadedContentUrls.forEach { if (it.isNotBlank()) add(it.trim()) }
                         extraImagesInput.split(",").map { it.trim() }.filter { it.isNotBlank() }.forEach { add(it) }
                     }.distinct()
-                    val resolvedAdsLink = adsLinkUrl.trim().ifBlank { effectiveCover }
-                    val resolvedPremiumLink = premiumLinkUrl.trim().ifBlank { resolvedAdsLink }
-                    val resolvedDirectLink = directLinkUrl.trim().ifBlank { resolvedAdsLink }
+                    val resolvedAdsLink = adsLinkUrl.trim()
+                    val resolvedPremiumLink = premiumLinkUrl.trim().ifBlank { null }
+                    val resolvedDirectLink = directLinkUrl.trim().ifBlank { null }
 
                     val post = PostEntity(
                         id = UUID.randomUUID().toString(),

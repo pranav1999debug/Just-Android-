@@ -873,7 +873,7 @@ fun PostEditorDialog(
                             }.distinct()
 
                             val parsedTags = tagsInput.split(",").map { it.trim() }.filter { it.isNotBlank() }
-                            val resolvedFreeLink = freeDownloadLink.trim().ifBlank { finalCover }
+                            val resolvedFreeLink = freeDownloadLink.trim()
 
                             val updatedPost = PostEntity(
                                 id = initialPost?.id ?: UUID.randomUUID().toString(),

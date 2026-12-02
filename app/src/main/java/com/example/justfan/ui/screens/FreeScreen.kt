@@ -126,8 +126,8 @@ fun FreeScreen(
                             onToggleFavorite = { onToggleFavorite(post.id) },
                             onDirectDownloadClick = {
                                 onIncrementClicks(post.id)
-                                val url = post.directLinkUrl?.ifBlank { null }
-                                    ?: post.linkUrl.ifBlank { post.imageUrl }
+                                val url = post.directLinkUrl?.trim().orEmpty()
+                                    .ifBlank { post.linkUrl.trim() }
                                 if (url.isNotBlank()) {
                                     try {
                                         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url.trim()))

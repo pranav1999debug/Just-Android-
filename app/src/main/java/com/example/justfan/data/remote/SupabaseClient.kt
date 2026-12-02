@@ -130,7 +130,8 @@ object SupabaseClient {
             conn.setRequestProperty("Prefer", "resolution=merge-duplicates,return=minimal")
             val payload = JSONObject().apply {
                 put("device_id", deviceId)
-                if (userId.isNullOrBlank()) put("user_id", JSONObject.NULL) else put("user_id", userId)
+                val validUserId = userId?.trim()?.takeIf { it.matches(Regex("^[0-9a-fA-F-]{36}$")) }
+                if (validUserId.isNullOrBlank()) put("user_id", JSONObject.NULL) else put("user_id", validUserId)
                 if (email.isNullOrBlank()) put("user_email", JSONObject.NULL) else put("user_email", email.trim().lowercase())
                 if (countryCode.isNullOrBlank()) put("country_code", JSONObject.NULL) else put("country_code", countryCode.uppercase())
                 put("last_seen_at", Instant.now().toString())

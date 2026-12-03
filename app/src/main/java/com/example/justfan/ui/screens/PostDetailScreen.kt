@@ -116,7 +116,6 @@ fun PostDetailScreen(
     var isDescExpanded by remember { mutableStateOf(false) }
     var inAppBrowserUrl by remember { mutableStateOf<String?>(null) }
     var inAppBrowserTitle by remember { mutableStateOf("In-App Browser") }
-    var showFreeRewardDialog by remember { mutableStateOf(false) }
 
     // Collect all images AND videos in order so posts with e.g. 3 images + 1 video display all 4 items
     val mediaItems = remember(post) {
@@ -173,18 +172,6 @@ fun PostDetailScreen(
 
     val shareDeepLinkUrl = remember(post.id) {
         RichPostShareHelper.buildCompletePostShareUrl(post)
-    }
-
-    if (showFreeRewardDialog && post.linkUrl.isNotBlank()) {
-        RewardedFreeDownloadDialog(
-            onRewardGranted = {
-                showFreeRewardDialog = false
-                onDownloadClick(post.id, "ads")
-                inAppBrowserTitle = "${post.title} — Download (Ads)"
-                inAppBrowserUrl = post.linkUrl.trim()
-            },
-            onDismiss = { showFreeRewardDialog = false }
-        )
     }
 
     Scaffold(
@@ -574,7 +561,7 @@ fun PostDetailScreen(
                 }
             }
 
-            // Only real links get buttons. Actions stay compact and share one horizontal row.
+            // Keep the mobile page focused: all available download choices live on the hosted Pasteit page.
             item {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
@@ -585,101 +572,43 @@ fun PostDetailScreen(
                         modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Download Links",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Surface(
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                                shape = RoundedCornerShape(6.dp)
-                            ) {
-                                Text(
-                                    text = "OPENS IN-APP BROWSER",
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontSize = 9.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                                )
-                            }
-                        }
-
-                        Row(
+                        Text(
+                            text = "Download this post",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Choose Free, Premium, or Direct on the hosted download page.",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(
+                            onClick = {
+                                onDownloadClick(post.id, "pasteit")
+                                inAppBrowserTitle = "${post.title} — Pasteit Downloads"
+                                inAppBrowserUrl = "https://lustyfan.online/${post.id.trim()}"
+                            },
+                            shape = RoundedCornerShape(18.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                .heightIn(min = 58.dp)
+                                .animatedNeonBorder(
+                                    cornerRadius = 18.dp,
+                                    borderWidth = 2.dp,
+                                    durationMs = 2600
+                                )
+                                .testTag("detail_download_pasteit_button")
                         ) {
-                            val freeUrl = post.linkUrl.trim()
-                            if (freeUrl.isNotBlank()) {
-                                CompactDownloadActionButton(
-                                    title = "Free",
-                                    icon = Icons.Default.Download,
-                                    containerColor = MaterialTheme.colorScheme.primary,
-                                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                                    badge = "15s AD",
-                                    testTag = "detail_download_ads_button",
-                                    onClick = { showFreeRewardDialog = true },
-                                    onCopy = { copyToClipboard(context, freeUrl, "Free link copied to clipboard") }
-                                )
-                            }
-
-                            val premiumUrl = post.premiumLinkUrl?.trim().orEmpty()
-                            if (premiumUrl.isNotBlank()) {
-                                CompactDownloadActionButton(
-                                    title = "Premium",
-                                    icon = Icons.Default.Diamond,
-                                    containerColor = GoldAccent,
-                                    contentColor = Color.Black,
-                                    badge = "VIP",
-                                    testTag = "detail_download_premium_button",
-                                    onClick = {
-                                        onDownloadClick(post.id, "premium")
-                                        inAppBrowserTitle = "${post.title} — Premium"
-                                        inAppBrowserUrl = premiumUrl
-                                    },
-                                    onCopy = {
-                                        onDownloadClick(post.id, "premium_copy")
-                                        copyToClipboard(context, premiumUrl, "Premium link copied to clipboard")
-                                    }
-                                )
-                            }
-
-                            val directUrl = post.directLinkUrl?.trim().orEmpty()
-                            if (directUrl.isNotBlank()) {
-                                CompactDownloadActionButton(
-                                    title = "Direct",
-                                    icon = if (canAccessDirectLink) Icons.Default.Bolt else Icons.Default.Lock,
-                                    containerColor = if (canAccessDirectLink) ThemeEmerald else Color(0xFF7C3AED),
-                                    contentColor = Color.White,
-                                    badge = if (canAccessDirectLink) "PRO" else "UPGRADE",
-                                    testTag = "detail_download_direct_button",
-                                    onClick = {
-                                        if (canAccessDirectLink) {
-                                            onDownloadClick(post.id, "direct")
-                                            inAppBrowserTitle = "${post.title} — Direct Download"
-                                            inAppBrowserUrl = directUrl
-                                        } else {
-                                            Toast.makeText(context, "Upgrade to Pro or Legendary to unlock Direct Download.", Toast.LENGTH_SHORT).show()
-                                            onNavigateToPricing()
-                                        }
-                                    },
-                                    onCopy = {
-                                        if (canAccessDirectLink) {
-                                            onDownloadClick(post.id, "direct_copy")
-                                            copyToClipboard(context, directUrl, "Direct link copied to clipboard")
-                                        } else {
-                                            onNavigateToPricing()
-                                        }
-                                    }
-                                )
-                            }
+                            Icon(Icons.Default.Download, contentDescription = null)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text("Open Download Page", fontWeight = FontWeight.ExtraBold)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
                         }
                     }
                 }

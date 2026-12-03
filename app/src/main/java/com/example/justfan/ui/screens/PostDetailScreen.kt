@@ -626,23 +626,18 @@ fun PostDetailScreen(
                             if (premiumUrl.isNotBlank()) {
                                 CompactDownloadActionButton(
                                     title = "Premium",
-                                    icon = if (canAccessDirectLink) Icons.Default.Diamond else Icons.Default.Lock,
+                                    icon = Icons.Default.Diamond,
                                     containerColor = GoldAccent,
                                     contentColor = Color.Black,
-                                    badge = if (canAccessDirectLink) "VIP" else "UPGRADE",
+                                    badge = "VIP",
                                     testTag = "detail_download_premium_button",
                                     onClick = {
-                                        if (canAccessDirectLink) {
-                                            onDownloadClick(post.id, "premium")
-                                            inAppBrowserTitle = "${post.title} — Premium"
-                                            inAppBrowserUrl = premiumUrl
-                                        } else {
-                                            Toast.makeText(context, "Upgrade to Pro or Legendary to unlock Premium Download.", Toast.LENGTH_SHORT).show()
-                                            onNavigateToPricing()
-                                        }
+                                        onDownloadClick(post.id, "premium")
+                                        inAppBrowserTitle = "${post.title} — Premium"
+                                        inAppBrowserUrl = premiumUrl
                                     },
                                     onCopy = {
-                                        if (canAccessDirectLink) copyToClipboard(context, premiumUrl, "Premium link copied to clipboard") else onNavigateToPricing()
+                                        copyToClipboard(context, premiumUrl, "Premium link copied to clipboard")
                                     }
                                 )
                             }

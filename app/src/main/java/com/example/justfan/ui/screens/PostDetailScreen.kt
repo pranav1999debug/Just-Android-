@@ -587,7 +587,7 @@ fun PostDetailScreen(
                             onClick = {
                                 onDownloadClick(post.id, "pasteit")
                                 inAppBrowserTitle = "${post.title} — Pasteit Downloads"
-                                inAppBrowserUrl = "https://lustyfan.online/${post.id.trim()}"
+                                inAppBrowserUrl = "https://pranav1999debug.github.io/pasteit/${post.id.trim()}"
                             },
                             shape = RoundedCornerShape(18.dp),
                             colors = ButtonDefaults.buttonColors(

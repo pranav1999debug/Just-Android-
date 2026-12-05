@@ -55,7 +55,9 @@ import java.util.UUID
  * - Immediately releases decoders when a card scrolls off screen or when [VideoPlayerView] (full player) starts.
  */
 object VideoCodecLeaseCoordinator {
-    const val MAX_CONCURRENT_INLINE_DECODERS = 2
+    // Keep playback bounded to the visible viewport, while allowing a normal feed-sized
+    // viewport to autoplay all visible cards instead of silently limiting playback to two.
+    const val MAX_CONCURRENT_INLINE_DECODERS = 8
 
     private val _activeLeaseIds = MutableStateFlow<Set<String>>(emptySet())
     val activeLeaseIds: StateFlow<Set<String>> = _activeLeaseIds.asStateFlow()

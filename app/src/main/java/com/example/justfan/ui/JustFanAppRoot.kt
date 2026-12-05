@@ -20,6 +20,8 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -62,6 +64,7 @@ import com.example.justfan.util.MediaCacheManager
 import com.example.justfan.util.getDeviceId
 import com.example.justfan.data.remote.SupabaseClient
 import java.util.Locale
+import android.app.Activity
 import com.example.justfan.util.OperaVpnAndChromeBridge
 import com.example.justfan.util.SponsorAdGateManager
 import com.example.justfan.util.TelegramInAppUpdater
@@ -127,6 +130,15 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
     var requestIdeaPreFill by remember { mutableStateOf("") }
     var isAppUnlocked by rememberSaveable { mutableStateOf(false) }
     var pendingUnlockedAdGatePostId by remember { mutableStateOf<String?>(null) }
+    val localFlags = remember(context) { context.getSharedPreferences("justfan_onboarding", 0) }
+    var ageConfirmed by remember { mutableStateOf(localFlags.getBoolean("age_confirmed", false)) }
+    var showTutorial by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isAppUnlocked, ageConfirmed) {
+        if (isAppUnlocked && ageConfirmed && !localFlags.getBoolean("tutorial_seen", false)) {
+            showTutorial = true
+        }
+    }
 
     val versionGateState by VersionGateManager.state.collectAsState()
     val remoteVersionConfig by VersionGateManager.remoteConfig.collectAsState()
@@ -180,6 +192,37 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
     val isOwnerOrAdmin = userProfile.isSignedIn && (userProfile.isAdmin || userProfile.email.equals("reytherapper12@gmail.com", ignoreCase = true))
     val isPaidOrLegendary = userProfile.tier.equals("legendary", ignoreCase = true) ||
             userProfile.isProActive || isOwnerOrAdmin
+
+    if (!ageConfirmed && isVersionGateResolved) {
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Adults only") },
+            text = { Text("JUSTFAN contains mature content. Are you 18 years of age or older?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    localFlags.edit().putBoolean("age_confirmed", true).apply()
+                    ageConfirmed = true
+                }) { Text("Yes, I am 18+") }
+            },
+            dismissButton = {
+                TextButton(onClick = { (context as? Activity)?.finish() }) { Text("No, close app") }
+            }
+        )
+    }
+
+    if (showTutorial && ageConfirmed && isAppUnlocked) {
+        AlertDialog(
+            onDismissRequest = {},
+            title = { Text("Welcome to JUSTFAN") },
+            text = { Text("Home shows the latest galleries and autoplay previews. Discover and Categories help you browse by topic. Free downloads use the 15-second reward flow; Premium opens directly; Direct is for Pro/Legendary. Use Favorites to save posts, Requests to ask for content, Activity for alerts, and More for membership, themes, support, and updates.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    localFlags.edit().putBoolean("tutorial_seen", true).apply()
+                    showTutorial = false
+                }) { Text("Got it") }
+            }
+        )
+    }
 
     val livePushEvents by OneSignalManager.liveEvents.collectAsState()
     val seenActivityIds by OneSignalManager.seenActivityIds.collectAsState()

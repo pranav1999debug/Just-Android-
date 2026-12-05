@@ -58,7 +58,7 @@ fun TopHeader(
             .fillMaxWidth()
             .animateContentSize()
             .statusBarsPadding()
-            .background(if (hasCustomWallpaper) Color.Black.copy(alpha = 0.58f) else Color(0xFF0C0D12))
+            .background(Color.Transparent)
             .padding(horizontal = 16.dp, vertical = 5.dp)
     ) {
         Row(
@@ -66,15 +66,24 @@ fun TopHeader(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Compact brand row: the reference keeps the identity line clean and gives the search row room.
-            ShimmerHighlightText(
-                text = "JUSTFAN",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Black,
-                colors = listOf(GoldAccent, Color(0xFFFFF3A1), GoldAccent, Color(0xFFB8860B), GoldAccent),
-                letterSpacing = 1.1.sp,
-                durationMs = 2600
-            )
+            // Compact brand block with the requested tagline beneath the identity line.
+            Column(modifier = Modifier.weight(1f)) {
+                ShimmerHighlightText(
+                    text = "JUSTFAN",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Black,
+                    colors = listOf(GoldAccent, Color(0xFFFFF3A1), GoldAccent, Color(0xFFB8860B), GoldAccent),
+                    letterSpacing = 1.1.sp,
+                    durationMs = 2600
+                )
+                Text(
+                    text = "Your One Stop Fappeing Tool",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+            }
 
             // Right Action Icons (Opera VPN Shield, Admin, Notifications & Account Pill)
             Row(

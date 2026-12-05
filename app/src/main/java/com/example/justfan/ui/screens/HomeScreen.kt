@@ -23,6 +23,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -58,6 +59,7 @@ fun HomeScreen(
     var searchQuery by remember(externalSearchQuery) { mutableStateOf(externalSearchQuery) }
     var selectedFilter by remember { mutableStateOf("All") }
     var inAppBrowserTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var discoverRefreshSeed by remember { mutableIntStateOf(0) }
 
     androidx.compose.runtime.LaunchedEffect(externalSearchQuery) {
         if (externalSearchQuery.isNotBlank()) {
@@ -119,7 +121,10 @@ fun HomeScreen(
         // Pull-to-Refresh wrapper around the main feed grid to re-fetch all paginated posts
         PullToRefreshBox(
             isRefreshing = isRefreshing,
-            onRefresh = onRefresh,
+            onRefresh = {
+                discoverRefreshSeed += 1
+                onRefresh()
+            },
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("feed_pull_to_refresh")
@@ -161,8 +166,8 @@ fun HomeScreen(
                                 )
 
                                 // 3. Discover Section: Below trending, auto-scrolling random old post discovery container
-                                val historicalPosts = remember(posts) {
-                                    posts.shuffled(kotlin.random.Random(1337)).take(12)
+                                val historicalPosts = remember(posts, discoverRefreshSeed) {
+                                    posts.shuffled(kotlin.random.Random(discoverRefreshSeed * 7919 + 1337)).take(12)
                                 }
                                 DiscoverSection(
                                     historicalPosts = historicalPosts,

@@ -323,6 +323,7 @@ object SupabaseClient {
         val prem = if (obj.has("premium_link_url") && !obj.isNull("premium_link_url")) obj.optString("premium_link_url") else null
         val isFree = obj.optBoolean("is_free", false)
         val isNsfw = obj.optBoolean("is_nsfw", false)
+        val forwardToTelegram = obj.optBoolean("forward_to_telegram", false)
         val clicks = clickCountsMap[id] ?: obj.optInt("clicks_count", 0)
         val likes = obj.optInt("likes_count", 0)
         val section = obj.optString("section", "home")
@@ -360,6 +361,7 @@ object SupabaseClient {
             author = author,
             isNsfw = isNsfw,
             isFree = isFree,
+            forwardToTelegram = forwardToTelegram,
             clicksCount = clicks,
             likesCount = likes,
             createdAt = parseIsoToMillis(createdAtStr)
@@ -381,6 +383,7 @@ object SupabaseClient {
             if (post.contentImages.isNotEmpty()) put("content_images", JSONArray(post.contentImages))
             put("is_free", post.isFree)
             put("is_nsfw", post.isNsfw)
+            put("forward_to_telegram", post.forwardToTelegram)
             put("section", post.section)
             put("author", post.author)
             put("tags", JSONArray(post.tags))

@@ -22,6 +22,7 @@ data class PostEntity(
     val author: String = "JustFan Creator",
     val isNsfw: Boolean = false,
     val isFree: Boolean = false,
+    val forwardToTelegram: Boolean = false,
     val clicksCount: Int = 0,
     val likesCount: Int = 0,
     val createdAt: Long = System.currentTimeMillis()

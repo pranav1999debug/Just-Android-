@@ -1584,7 +1584,7 @@ fun AdminUploadPostTab(
     var author by remember { mutableStateOf("JustFan Creator") }
     var tagsInput by remember { mutableStateOf("Exclusive, VIP, Glamour") }
     var isFree by remember { mutableStateOf(false) }
-    var forwardToSocialMedia by remember { mutableStateOf(true) }
+    var forwardToTelegram by remember { mutableStateOf(false) }
     var isUploadingImg by remember { mutableStateOf(false) }
     var isUploadingMulti by remember { mutableStateOf(false) }
     var isGeneratingAiCopy by remember { mutableStateOf(false) }
@@ -2113,8 +2113,8 @@ fun AdminUploadPostTab(
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { forwardToSocialMedia = !forwardToSocialMedia }
-                    .testTag("admin_forward_social_checkbox_card")
+                    .clickable { forwardToTelegram = !forwardToTelegram }
+                    .testTag("admin_forward_telegram_checkbox_card")
             ) {
                 Row(
                     modifier = Modifier
@@ -2123,9 +2123,9 @@ fun AdminUploadPostTab(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Checkbox(
-                        checked = forwardToSocialMedia,
-                        onCheckedChange = { forwardToSocialMedia = it },
-                        modifier = Modifier.testTag("admin_forward_social_checkbox")
+                        checked = forwardToTelegram,
+                        onCheckedChange = { forwardToTelegram = it },
+                        modifier = Modifier.testTag("admin_forward_telegram_checkbox")
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Column(modifier = Modifier.weight(1f)) {
@@ -2138,13 +2138,13 @@ fun AdminUploadPostTab(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "Forward to Social Media",
+                                text = "Forward to Telegram bot",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 14.sp
                             )
                         }
                         Text(
-                            text = "Auto-posts Cover Image + Description + Hashtags + ${BufferClient.DEFAULT_SOCIAL_DOWNLOAD_LINK} via Buffer API",
+                            text = "When checked, the Supabase insert requests the existing Telegram trigger. Unchecked means no Telegram forwarding.",
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -2162,12 +2162,7 @@ fun AdminUploadPostTab(
                         return@Button
                     }
                     isPublishing = true
-                    val shouldForwardBuffer = forwardToSocialMedia
-                    statusBanner = if (shouldForwardBuffer) {
-                        "Publishing post to Supabase & forwarding to Buffer social media..."
-                    } else {
-                        "Publishing post to Supabase database..."
-                    }
+                    statusBanner = "Publishing post to Supabase database${if (forwardToTelegram) " with Telegram forwarding enabled" else ""}..."
                     val tags = tagsInput.split(",").map { it.trim() }.filter { it.isNotBlank() }
                     val galleryUrls = buildList {
                         add(effectiveCover)
@@ -2194,6 +2189,7 @@ fun AdminUploadPostTab(
                         section = "home",
                         isNsfw = true,
                         isFree = isFree,
+                        forwardToTelegram = forwardToTelegram,
                         createdAt = System.currentTimeMillis()
                     )
                     onCreatePost(post) { success, err ->
@@ -2207,35 +2203,16 @@ fun AdminUploadPostTab(
                             premiumLinkUrl = ""
                             directLinkUrl = ""
                         }
-                        if (shouldForwardBuffer && success) {
-                            scope.launch {
-                                val bufferRes = BufferClient.forwardPostToSocialMedia(
-                                    post = post,
-                                    downloadLink = BufferClient.DEFAULT_SOCIAL_DOWNLOAD_LINK
-                                )
-                                isPublishing = false
-                                val dbMsg = "Verified & published '${post.title}' in Supabase public.posts! ✓"
-                                statusBanner = bufferRes.fold(
-                                    onSuccess = { res ->
-                                        "$dbMsg Forwarded to Buffer (${res.channelNames.joinToString(", ")}) with link ${BufferClient.DEFAULT_SOCIAL_DOWNLOAD_LINK}! ✓"
-                                    },
-                                    onFailure = { bErr ->
-                                        "$dbMsg Buffer status: ${bErr.message}"
-                                    }
-                                )
-                            }
+                        isPublishing = false
+                        if (success) {
+                            statusBanner = "Verified & published '${post.title}' in Supabase public.posts database${if (post.forwardToTelegram) "; Telegram forwarding requested" else ""}! ✓"
                         } else {
-                            isPublishing = false
-                            if (success) {
-                                statusBanner = "Verified & published '${post.title}' in Supabase public.posts database! ✓"
-                            } else {
-                                statusBanner = "❌ Database upload failed (post NOT saved): ${err ?: "Could not verify row in public.posts"}"
-                                Toast.makeText(
-                                    context,
-                                    "Upload failed: ${err ?: "Not saved in public.posts"}",
-                                    Toast.LENGTH_LONG
-                                ).show()
-                            }
+                            statusBanner = "❌ Database upload failed (post NOT saved): ${err ?: "Could not verify row in public.posts"}"
+                            Toast.makeText(
+                                context,
+                                "Upload failed: ${err ?: "Not saved in public.posts"}",
+                                Toast.LENGTH_LONG
+                            ).show()
                         }
                     }
                 },

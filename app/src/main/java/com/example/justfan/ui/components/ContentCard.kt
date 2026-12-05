@@ -55,7 +55,7 @@ fun ContentCard(
                 durationMs = 4000
             ),
         colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant
+            containerColor = Color(0xFF171922)
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 6.dp)
     ) {
@@ -63,7 +63,7 @@ fun ContentCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio(1.1f)
+                    .aspectRatio(1.04f)
             ) {
                 var isPlayingInline by remember(autoPlay) { mutableStateOf(autoPlay) }
 

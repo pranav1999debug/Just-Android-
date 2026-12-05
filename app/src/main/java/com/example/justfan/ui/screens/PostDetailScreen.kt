@@ -636,6 +636,7 @@ fun PostDetailScreen(
                                         inAppBrowserTitle = "${post.title} — Premium"
                                         inAppBrowserUrl = premiumUrl
                                     },
+<<<<<<< HEAD
                                     onCopy = {
                                         copyToClipboard(context, premiumUrl, "Premium link copied to clipboard")
                                     }

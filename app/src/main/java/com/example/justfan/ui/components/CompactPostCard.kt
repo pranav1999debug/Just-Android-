@@ -58,16 +58,16 @@ fun CompactPostCard(
     }
 
     Card(
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF171922)),
         elevation = CardDefaults.cardElevation(defaultElevation = 6.dp),
         modifier = modifier
             .fillMaxWidth()
             .aspectRatio(0.95f)
             .springPressClickable(pressedScale = 0.95f, baseScale = 0.98f, onClick = onCardClick)
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(16.dp))
             .animatedNeonBorder(
-                cornerRadius = 14.dp,
+                cornerRadius = 16.dp,
                 borderWidth = 1.4.dp,
                 durationMs = 4200
             )

@@ -22,12 +22,16 @@ fun JustFanTheme(
             onPrimaryContainer = targetPrimary,
             secondary = GoldAccent,
             onSecondary = Color.Black,
-            background = Color(0xFF0F1015),
-            onBackground = Color(0xFFE2E2E8),
-            surface = Color(0xFF161821),
-            onSurface = Color(0xFFE2E2E8),
-            surfaceVariant = Color(0xFF202330),
-            onSurfaceVariant = Color(0xFFA0A3B5)
+            tertiary = Color(0xFF20D9D2),
+            onTertiary = Color.Black,
+            background = Color(0xFF0A0B10),
+            onBackground = Color(0xFFF5F5F7),
+            surface = Color(0xFF111217),
+            onSurface = Color(0xFFF5F5F7),
+            surfaceVariant = Color(0xFF1B1E28),
+            onSurfaceVariant = Color(0xFFA8ACBB),
+            outline = Color(0xFF3A3E4B),
+            outlineVariant = Color(0xFF292C37)
         )
     } else {
         lightColorScheme(

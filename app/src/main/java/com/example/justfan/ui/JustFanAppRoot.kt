@@ -497,13 +497,21 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
                 bottomBar = {
                     if (currentScreen !is AppScreen.PostDetail) {
                         NavigationBar(
-                            containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.95f)
+                            containerColor = Color(0xFF0D0E13).copy(alpha = 0.98f),
+                            tonalElevation = 0.dp
                         ) {
                             NavigationBarItem(
                                 selected = currentScreen is AppScreen.Feed,
                                 onClick = { navigateRoot(AppScreen.Feed) },
                                 icon = { Icon(Icons.Default.Home, contentDescription = "Feed") },
                                 label = { Text("Feed") },
+                                colors = androidx.compose.material3.NavigationBarItemDefaults.colors(
+                                    selectedIconColor = Color.Black,
+                                    selectedTextColor = Color.Black,
+                                    indicatorColor = com.example.justfan.ui.theme.GoldAccent,
+                                    unselectedIconColor = Color(0xFF9EA4B5),
+                                    unselectedTextColor = Color(0xFF9EA4B5)
+                                ),
                                 modifier = Modifier.testTag("nav_feed")
                             )
                             NavigationBarItem(
@@ -511,6 +519,11 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
                                 onClick = { navigateRoot(AppScreen.Categories) },
                                 icon = { Icon(Icons.Default.Category, contentDescription = "Categories") },
                                 label = { Text("Categories") },
+                                colors = androidx.compose.material3.NavigationBarItemDefaults.colors(
+                                    selectedIconColor = Color.Black, selectedTextColor = Color.Black,
+                                    indicatorColor = com.example.justfan.ui.theme.GoldAccent,
+                                    unselectedIconColor = Color(0xFF9EA4B5), unselectedTextColor = Color(0xFF9EA4B5)
+                                ),
                                 modifier = Modifier.testTag("nav_categories")
                             )
                             NavigationBarItem(
@@ -518,6 +531,11 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
                                 onClick = { navigateRoot(AppScreen.Free) },
                                 icon = { Icon(Icons.Default.CardGiftcard, contentDescription = "Free") },
                                 label = { Text("Free") },
+                                colors = androidx.compose.material3.NavigationBarItemDefaults.colors(
+                                    selectedIconColor = Color.Black, selectedTextColor = Color.Black,
+                                    indicatorColor = com.example.justfan.ui.theme.GoldAccent,
+                                    unselectedIconColor = Color(0xFF9EA4B5), unselectedTextColor = Color(0xFF9EA4B5)
+                                ),
                                 modifier = Modifier.testTag("nav_free")
                             )
                             NavigationBarItem(
@@ -525,6 +543,11 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
                                 onClick = { navigateRoot(AppScreen.Trending) },
                                 icon = { Icon(Icons.Default.Whatshot, contentDescription = "Trending") },
                                 label = { Text("Trending") },
+                                colors = androidx.compose.material3.NavigationBarItemDefaults.colors(
+                                    selectedIconColor = Color.Black, selectedTextColor = Color.Black,
+                                    indicatorColor = com.example.justfan.ui.theme.GoldAccent,
+                                    unselectedIconColor = Color(0xFF9EA4B5), unselectedTextColor = Color(0xFF9EA4B5)
+                                ),
                                 modifier = Modifier.testTag("nav_trending")
                             )
                             if (isOwnerOrAdmin) {
@@ -533,6 +556,11 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
                                     onClick = { navigateRoot(AppScreen.Admin) },
                                     icon = { Icon(Icons.Default.Shield, contentDescription = "Admin") },
                                     label = { Text("Admin") },
+                                    colors = androidx.compose.material3.NavigationBarItemDefaults.colors(
+                                        selectedIconColor = Color.Black, selectedTextColor = Color.Black,
+                                        indicatorColor = com.example.justfan.ui.theme.GoldAccent,
+                                        unselectedIconColor = Color(0xFF9EA4B5), unselectedTextColor = Color(0xFF9EA4B5)
+                                    ),
                                     modifier = Modifier.testTag("nav_admin")
                                 )
                             }
@@ -541,6 +569,11 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
                                 onClick = { showMoreSheet = true },
                                 icon = { Icon(Icons.Default.Menu, contentDescription = "More") },
                                 label = { Text("More") },
+                                colors = androidx.compose.material3.NavigationBarItemDefaults.colors(
+                                    selectedIconColor = Color.Black, selectedTextColor = Color.Black,
+                                    indicatorColor = com.example.justfan.ui.theme.GoldAccent,
+                                    unselectedIconColor = Color(0xFF9EA4B5), unselectedTextColor = Color(0xFF9EA4B5)
+                                ),
                                 modifier = Modifier.testTag("nav_more")
                             )
                         }

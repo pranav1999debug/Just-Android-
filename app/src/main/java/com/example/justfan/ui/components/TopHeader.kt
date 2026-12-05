@@ -58,50 +58,27 @@ fun TopHeader(
             .fillMaxWidth()
             .animateContentSize()
             .statusBarsPadding()
-            .background(if (hasCustomWallpaper) Color.Black.copy(alpha = 0.55f) else MaterialTheme.colorScheme.background)
-            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .background(if (hasCustomWallpaper) Color.Black.copy(alpha = 0.58f) else Color(0xFF0C0D12))
+            .padding(horizontal = 16.dp, vertical = 5.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Brand Logo & Subtitle
-            Column {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    ShimmerHighlightText(
-                        text = "JUSTFAN",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Black,
-                        letterSpacing = 1.3.sp,
-                        durationMs = 2600
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Surface(
-                        color = if (userProfile?.tier == "Legendary") GoldAccent.copy(alpha = 0.25f) else MaterialTheme.colorScheme.primaryContainer,
-                        shape = RoundedCornerShape(4.dp)
-                    ) {
-                        val isRealAdmin = userProfile?.isAdmin == true || userProfile?.email.equals("reytherapper12@gmail.com", ignoreCase = true)
-                        Text(
-                            text = if (isRealAdmin) "ADMIN" else (userProfile?.tier?.uppercase() ?: "VIP"),
-                            color = if (userProfile?.tier == "Legendary") GoldAccent else MaterialTheme.colorScheme.primary,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
-                        )
-                    }
-                }
-                Text(
-                    text = "Trending Creator Gallery",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 11.sp
-                )
-            }
+            // Compact brand row: the reference keeps the identity line clean and gives the search row room.
+            ShimmerHighlightText(
+                text = "JUSTFAN",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Black,
+                colors = listOf(GoldAccent, Color(0xFFFFF3A1), GoldAccent, Color(0xFFB8860B), GoldAccent),
+                letterSpacing = 1.1.sp,
+                durationMs = 2600
+            )
 
             // Right Action Icons (Opera VPN Shield, Admin, Notifications & Account Pill)
             Row(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(3.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 // Built-in Opera-style VPN Shield Pill with live neon glow
@@ -220,35 +197,16 @@ fun TopHeader(
                 }
 
                 // 2. Account / Tier Avatar Pill
-                Surface(
-                    color = when (userProfile?.tier) {
-                        "Legendary" -> GoldAccent
-                        "Pro" -> MaterialTheme.colorScheme.primaryContainer
-                        else -> MaterialTheme.colorScheme.surfaceVariant
-                    },
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier
-                        .clickable { onAuthClick() }
-                        .testTag("header_auth_button")
+                IconButton(
+                    onClick = onAuthClick,
+                    modifier = Modifier.size(38.dp).testTag("header_auth_button")
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.AccountCircle,
-                            contentDescription = "Account",
-                            tint = if (userProfile?.tier == "Legendary") Color.Black else MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = if (userProfile?.isSignedIn == true) userProfile.tier.uppercase() else "SIGN IN",
-                            color = if (userProfile?.tier == "Legendary") Color.Black else MaterialTheme.colorScheme.onSurface,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Default.AccountCircle,
+                        contentDescription = "Account",
+                        tint = GoldAccent,
+                        modifier = Modifier.size(22.dp)
+                    )
                 }
             }
         }
@@ -286,7 +244,7 @@ fun TopHeader(
             modifier = Modifier
                 .testTag("search_text_input")
                 .fillMaxWidth()
-                .height(48.dp)
+                .height(46.dp)
         )
     }
 }

@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.justfan.zktrf"
     minSdk = 24
     targetSdk = 36
-    versionCode = 14
-    versionName = "14.0"
+    versionCode = 15
+    versionName = "15.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     buildConfigField("String", "SUPABASE_URL", "\"https://zlboyxbqppoimhhbvrax.supabase.co\"")
@@ -105,6 +105,8 @@ dependencies {
   implementation(libs.androidx.media3.ui)
   implementation(libs.androidx.media3.common)
   implementation(libs.androidx.biometric)
+  implementation(libs.haze)
+  implementation(libs.haze.blur)
   implementation(libs.zxing.core)
   implementation(libs.onesignal)
   implementation(libs.converter.moshi)

@@ -57,6 +57,7 @@ import com.example.justfan.ui.components.MoreBottomSheet
 import com.example.justfan.ui.components.StartupSecurityGate
 import com.example.justfan.ui.components.SupportChatDialog
 import com.example.justfan.ui.components.TopHeader
+import com.example.justfan.ui.components.GlassSurface
 import com.example.justfan.ui.components.UpdateAvailableBanner
 import com.example.justfan.ui.components.UpdateRequiredScreen
 import com.example.justfan.ui.components.VersionGateCheckingScreen
@@ -71,6 +72,8 @@ import com.example.justfan.util.TelegramInAppUpdater
 import com.example.justfan.util.TelegramUpdateState
 import com.example.justfan.util.UsernameMasker
 import kotlinx.coroutines.launch
+import dev.chrisbanes.haze.rememberHazeState
+import dev.chrisbanes.haze.hazeSource
 import com.example.justfan.ui.screens.AdminScreen
 import com.example.justfan.ui.screens.CategoriesScreen
 import com.example.justfan.ui.screens.FavoritesScreen
@@ -147,6 +150,7 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
     val telegramUpdaterState by TelegramInAppUpdater.state.collectAsState()
     val lifecycleOwner = LocalLifecycleOwner.current
     val coroutineScope = rememberCoroutineScope()
+    val hazeState = rememberHazeState()
 
     // Check app_config on launch and initialize SponsorAdGateManager & OperaVpnAndChromeBridge
     LaunchedEffect(Unit) {
@@ -532,15 +536,23 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
                                         onSyncClick = { viewModel.refreshAll() },
                                         userProfile = userProfile,
                                         onAuthClick = { showAuthDialog = true },
-                                        hasCustomWallpaper = !preferences.customWallpaperUri.isNullOrBlank()
+                                        hasCustomWallpaper = !preferences.customWallpaperUri.isNullOrBlank(),
+                                        hazeState = hazeState
                                     )
                                 }
                             }
                         },
                 bottomBar = {
                     if (currentScreen !is AppScreen.PostDetail) {
+                        GlassSurface(
+                            hazeState = hazeState,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = androidx.compose.foundation.shape.RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+                            tint = Color.White.copy(alpha = 0.08f)
+                        ) {
                         NavigationBar(
-                            containerColor = Color(0xFF0D0E13).copy(alpha = 0.98f),
+                            modifier = Modifier.fillMaxWidth(),
+                            containerColor = Color.Transparent,
                             tonalElevation = 0.dp
                         ) {
                             NavigationBarItem(
@@ -620,20 +632,27 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
                                 modifier = Modifier.testTag("nav_more")
                             )
                         }
+                        }
                     }
                 },
                 floatingActionButton = {
                     if (currentScreen !is AppScreen.PostDetail && currentScreen !is AppScreen.Admin) {
-                        FloatingActionButton(
-                            onClick = { showSupportChatDialog = true },
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.testTag("fab_support_chat")
+                        GlassSurface(
+                            hazeState = hazeState,
+                            shape = androidx.compose.foundation.shape.CircleShape,
+                            tint = Color(0xFFE0245E).copy(alpha = 0.45f)
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.SupportAgent,
-                                contentDescription = "Direct Admin Support Chat"
-                            )
+                            FloatingActionButton(
+                                onClick = { showSupportChatDialog = true },
+                                containerColor = Color.Transparent,
+                                contentColor = Color.White,
+                                modifier = Modifier.testTag("fab_support_chat")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.SupportAgent,
+                                    contentDescription = "Direct Admin Support Chat"
+                                )
+                            }
                         }
                     }
                 }
@@ -641,6 +660,7 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
+                        .hazeSource(hazeState)
                         .padding(innerPadding)
                 ) {
                     Box(modifier = Modifier.weight(1f)) {

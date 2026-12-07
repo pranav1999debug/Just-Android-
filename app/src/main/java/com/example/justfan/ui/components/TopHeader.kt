@@ -12,6 +12,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -22,6 +23,11 @@ import com.example.justfan.data.model.UserProfile
 import com.example.justfan.ui.theme.GoldAccent
 import com.example.justfan.util.OperaVpnAndChromeBridge
 import com.example.justfan.util.OperaVpnControlDialog
+import dev.chrisbanes.haze.HazeBlurStyle
+import dev.chrisbanes.haze.HazeColorEffect
+import dev.chrisbanes.haze.HazeInput
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeBlur
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -37,6 +43,7 @@ fun TopHeader(
     userProfile: UserProfile? = null,
     onAuthClick: () -> Unit = {},
     hasCustomWallpaper: Boolean = false,
+    hazeState: HazeState? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -46,6 +53,15 @@ fun TopHeader(
     val isVpnEnabled by OperaVpnAndChromeBridge.isVpnEnabled.collectAsState()
     val vpnRegion by OperaVpnAndChromeBridge.selectedRegion.collectAsState()
     var showVpnDialog by remember { mutableStateOf(false) }
+    val headerGlassStyle = remember {
+        HazeBlurStyle {
+            blurEnabled(true)
+            blurRadius(24.dp)
+            noiseFactor(0.05f)
+            colorEffects(listOf(HazeColorEffect.tint(Color.White.copy(alpha = 0.08f))))
+            fallbackColorEffect(HazeColorEffect.tint(Color.Black.copy(alpha = 0.75f)))
+        }
+    }
 
     if (showVpnDialog) {
         OperaVpnControlDialog(
@@ -59,6 +75,12 @@ fun TopHeader(
             .animateContentSize()
             .statusBarsPadding()
             .background(Color.Transparent)
+            .clip(RoundedCornerShape(bottomStart = 32.dp, bottomEnd = 32.dp))
+            .then(
+                if (hazeState != null) {
+                    Modifier.hazeBlur(input = HazeInput.Sources(hazeState), style = headerGlassStyle)
+                } else Modifier
+            )
             .padding(horizontal = 16.dp, vertical = 5.dp)
     ) {
         Row(

@@ -23,6 +23,7 @@ data class PostEntity(
     val isNsfw: Boolean = false,
     val isFree: Boolean = false,
     val forwardToTelegram: Boolean = false,
+    val forwardToBuffer: Boolean = true,
     val clicksCount: Int = 0,
     val likesCount: Int = 0,
     val createdAt: Long = System.currentTimeMillis()

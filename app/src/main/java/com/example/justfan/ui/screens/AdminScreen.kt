@@ -1585,6 +1585,7 @@ fun AdminUploadPostTab(
     var tagsInput by remember { mutableStateOf("Exclusive, VIP, Glamour") }
     var isFree by remember { mutableStateOf(false) }
     var forwardToTelegram by remember { mutableStateOf(false) }
+    var forwardToBuffer by remember { mutableStateOf(true) }
     var isUploadingImg by remember { mutableStateOf(false) }
     var isUploadingMulti by remember { mutableStateOf(false) }
     var isGeneratingAiCopy by remember { mutableStateOf(false) }
@@ -2154,6 +2155,37 @@ fun AdminUploadPostTab(
         }
 
         item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { forwardToBuffer = !forwardToBuffer }
+                    .testTag("admin_forward_buffer_checkbox_card")
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(
+                        checked = forwardToBuffer,
+                        onCheckedChange = { forwardToBuffer = it },
+                        modifier = Modifier.testTag("admin_forward_buffer_checkbox")
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Forward to Buffer", fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                        Text(
+                            "When checked, the single Supabase Buffer worker publishes this post. Unchecked means no Buffer publishing.",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        item {
             Button(
                 onClick = {
                     val effectiveCover = imageUrl.trim().ifBlank { uploadedContentUrls.firstOrNull().orEmpty() }
@@ -2190,6 +2222,7 @@ fun AdminUploadPostTab(
                         isNsfw = true,
                         isFree = isFree,
                         forwardToTelegram = forwardToTelegram,
+                        forwardToBuffer = forwardToBuffer,
                         createdAt = System.currentTimeMillis()
                     )
                     onCreatePost(post) { success, err ->

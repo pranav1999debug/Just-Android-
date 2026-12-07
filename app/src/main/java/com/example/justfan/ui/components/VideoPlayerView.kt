@@ -42,6 +42,11 @@ fun isVideoMediaUrl(url: String?): Boolean {
     val clean = url.trim().lowercase()
     val pathOnly = clean.split("?").first().split("#").first()
 
+    // Mega links are HTML/file-host pages, not byte-stream URLs. Passing them to
+    // Media3 creates a black player because the response is not a playable media
+    // container. They are handled by the browser/download action instead.
+    if (clean.contains("mega.nz") || clean.contains("mega.co.nz")) return false
+
     // Explicitly reject static image formats
     if (pathOnly.endsWith(".jpg") || pathOnly.endsWith(".jpeg") || pathOnly.endsWith(".png") ||
         pathOnly.endsWith(".webp") || pathOnly.endsWith(".gif") || pathOnly.endsWith(".svg") ||

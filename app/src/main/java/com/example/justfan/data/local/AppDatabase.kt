@@ -137,7 +137,7 @@ interface FavoriteDao {
 
 @Database(
     entities = [PostEntity::class, RequestEntity::class, UserEntity::class, FavoriteEntity::class, CommentEntity::class],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 @TypeConverters(StringListConverter::class)
@@ -161,7 +161,7 @@ abstract class AppDatabase : RoomDatabase() {
                 )
                     // Preserve existing offline posts and favorites when v13 added the
                     // forwardToTelegram column to PostEntity.
-                    .addMigrations(MIGRATION_2_3)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
                     .fallbackToDestructiveMigration()
                     .build()
                 INSTANCE = instance
@@ -173,6 +173,14 @@ abstract class AppDatabase : RoomDatabase() {
             override fun migrate(database: androidx.sqlite.db.SupportSQLiteDatabase) {
                 database.execSQL(
                     "ALTER TABLE posts ADD COLUMN forwardToTelegram INTEGER NOT NULL DEFAULT 0"
+                )
+            }
+        }
+
+        private val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
+            override fun migrate(database: androidx.sqlite.db.SupportSQLiteDatabase) {
+                database.execSQL(
+                    "ALTER TABLE posts ADD COLUMN forwardToBuffer INTEGER NOT NULL DEFAULT 1"
                 )
             }
         }

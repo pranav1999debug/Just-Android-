@@ -44,6 +44,7 @@ media3 = "1.5.1"
 biometric = "1.2.0-alpha05"
 zxing = "3.5.3"
 onesignal = "[5.1.6, 5.1.99]"
+haze = "2.1.0"
 
 
 [libraries]
@@ -103,6 +104,8 @@ androidx-media3-exoplayer = { group = "androidx.media3", name = "media3-exoplaye
 androidx-media3-ui = { group = "androidx.media3", name = "media3-ui", version.ref = "media3" }
 androidx-media3-common = { group = "androidx.media3", name = "media3-common", version.ref = "media3" }
 androidx-biometric = { group = "androidx.biometric", name = "biometric", version.ref = "biometric" }
+haze = { group = "dev.chrisbanes.haze", name = "haze", version.ref = "haze" }
+haze-blur = { group = "dev.chrisbanes.haze", name = "haze-blur", version.ref = "haze" }
 zxing-core = { group = "com.google.zxing", name = "core", version.ref = "zxing" }
 
 

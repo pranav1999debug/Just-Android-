@@ -17,6 +17,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.chrisbanes.haze.HazeInput
 import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.blur.HazeBlurStyle
 import dev.chrisbanes.haze.blur.HazeColorEffect
 import dev.chrisbanes.haze.blur.hazeBlur
@@ -65,4 +66,4 @@ fun GlassSurface(
 
 @Composable
 fun Modifier.hazeSourceIfAvailable(state: HazeState?): Modifier =
-    if (state != null) this.then(dev.chrisbanes.haze.hazeSource(state)) else this
+    if (state != null) this.hazeSource(state) else this

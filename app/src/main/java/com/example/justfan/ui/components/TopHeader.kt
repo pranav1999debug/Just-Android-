@@ -23,11 +23,11 @@ import com.example.justfan.data.model.UserProfile
 import com.example.justfan.ui.theme.GoldAccent
 import com.example.justfan.util.OperaVpnAndChromeBridge
 import com.example.justfan.util.OperaVpnControlDialog
-import dev.chrisbanes.haze.HazeBlurStyle
-import dev.chrisbanes.haze.HazeColorEffect
 import dev.chrisbanes.haze.HazeInput
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.hazeBlur
+import dev.chrisbanes.haze.blur.HazeBlurStyle
+import dev.chrisbanes.haze.blur.HazeColorEffect
+import dev.chrisbanes.haze.blur.hazeBlur
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

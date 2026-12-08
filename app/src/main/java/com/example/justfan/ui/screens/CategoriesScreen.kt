@@ -33,6 +33,9 @@ import com.example.justfan.ui.components.animatedNeonBorder
 import com.example.justfan.ui.components.resolvePostThumbnailUrl
 import com.example.justfan.ui.components.resolvePostVideoUrl
 import com.example.justfan.ui.components.springPressClickable
+import com.example.justfan.ui.components.GlassSurface
+import com.example.justfan.ui.components.hazeSourceIfAvailable
+import dev.chrisbanes.haze.HazeState
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -40,6 +43,7 @@ fun CategoriesScreen(
     posts: List<PostEntity>,
     onPostClick: (String) -> Unit,
     isPaidOrLegendary: Boolean = false,
+    hazeState: HazeState? = null,
     modifier: Modifier = Modifier
 ) {
 
@@ -60,26 +64,35 @@ fun CategoriesScreen(
     val expandedMap = remember { mutableStateMapOf<String, Boolean>() }
 
     Scaffold(
+        containerColor = Color.Transparent,
         topBar = {
-            TopAppBar(
-                title = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.Category,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(24.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Explore Categories", fontWeight = FontWeight.Bold)
+            GlassSurface(
+                hazeState = hazeState,
+                shape = RoundedCornerShape(bottomStart = 24.dp, bottomEnd = 24.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+                    title = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.Category,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(24.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Explore Categories", fontWeight = FontWeight.Bold)
+                        }
                     }
-                }
-            )
+                )
+            }
         }
     ) { paddingValues ->
         LazyColumn(
             modifier = modifier
                 .fillMaxSize()
+                .hazeSourceIfAvailable(hazeState)
                 .padding(paddingValues)
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -96,9 +109,9 @@ fun CategoriesScreen(
             items(tagsMap, key = { it.first }) { (tag, taggedPosts) ->
                 val isExpanded = expandedMap[tag] ?: true
 
-                Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                GlassSurface(
+                    hazeState = hazeState,
+                    shape = RoundedCornerShape(24.dp),
                     modifier = Modifier
                         .testTag("category_section_$tag")
                         .fillMaxWidth()

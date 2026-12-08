@@ -684,6 +684,7 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
                         is AppScreen.Categories -> CategoriesScreen(
                             posts = posts,
                             isPaidOrLegendary = isPaidOrLegendary,
+                            hazeState = hazeState,
                             onPostClick = { postId ->
                                 posts.find { it.id == postId }?.let {
                                     openPostWithSponsorGateCheck(it)
@@ -694,6 +695,7 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
                             freePosts = posts.filter { it.isFree },
                             favoritePostIds = favoriteIds,
                             isPaidOrLegendary = isPaidOrLegendary,
+                            hazeState = hazeState,
                             onPostClick = { postId ->
                                 posts.find { it.id == postId }?.let {
                                     openPostWithSponsorGateCheck(it)
@@ -705,6 +707,7 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
                         is AppScreen.Trending -> TrendingScreen(
                             trendingPosts = posts.sortedByDescending { it.clicksCount },
                             isPaidOrLegendary = isPaidOrLegendary,
+                            hazeState = hazeState,
                             onPostClick = { postId ->
                                 posts.find { it.id == postId }?.let {
                                     openPostWithSponsorGateCheck(it)
@@ -900,6 +903,7 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
                                 onDownloadClick = { postId, _ ->
                                     viewModel.recordDownloadClick(postId)
                                 },
+                                hazeState = hazeState,
                                 onHashtagClick = { hashtagKeyword ->
                                     globalSearchQuery = hashtagKeyword
                                     navigateRoot(AppScreen.Feed)
@@ -952,7 +956,8 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
                         showMoreSheet = false
                         VersionGateManager.showTelegramUpdateBar()
                     },
-                    isAdmin = isOwnerOrAdmin
+                    isAdmin = isOwnerOrAdmin,
+                    hazeState = hazeState
                 )
             }
 

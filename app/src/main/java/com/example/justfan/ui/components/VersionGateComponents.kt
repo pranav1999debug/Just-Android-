@@ -107,7 +107,7 @@ fun VersionGateCheckingScreen() {
             modifier = Modifier.padding(24.dp)
         ) {
             Image(
-                painter = painterResource(id = R.drawable.app_icon_new),
+                painter = painterResource(id = R.drawable.ic_launcher_art),
                 contentDescription = "JustFan Logo",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -202,7 +202,7 @@ fun UpdateRequiredScreen(config: AppConfig) {
                     modifier = Modifier.size(88.dp)
                 ) {
                     Image(
-                        painter = painterResource(id = R.drawable.app_icon_new),
+                        painter = painterResource(id = R.drawable.ic_launcher_art),
                         contentDescription = "JustFan App Logo",
                         contentScale = ContentScale.Crop,
                         modifier = Modifier

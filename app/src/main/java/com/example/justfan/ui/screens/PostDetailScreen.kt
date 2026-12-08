@@ -45,6 +45,7 @@ import coil.compose.AsyncImage
 import com.example.justfan.data.model.CommentEntity
 import com.example.justfan.data.model.PostEntity
 import com.example.justfan.ui.components.HighlightedCreatorBadge
+import com.example.justfan.ui.components.GlassSurface
 import com.example.justfan.ui.components.InAppBrowserDialog
 import com.example.justfan.ui.components.InlineVideoPreview
 import com.example.justfan.ui.components.PostEditorDialog
@@ -53,6 +54,7 @@ import com.example.justfan.ui.components.VideoPlayerView
 import com.example.justfan.ui.components.animatedNeonBorder
 import com.example.justfan.ui.components.isVideoMediaUrl
 import com.example.justfan.ui.components.springPressClickable
+import com.example.justfan.ui.components.hazeSourceIfAvailable
 import com.example.justfan.ui.theme.DangerRed
 import com.example.justfan.ui.theme.GoldAccent
 import com.example.justfan.ui.theme.ThemeEmerald
@@ -61,6 +63,7 @@ import com.example.justfan.util.OperaVpnAndChromeBridge
 import com.example.justfan.util.SponsorAdGateManager
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import dev.chrisbanes.haze.HazeState
 
 private fun postVideoUrl(post: PostEntity): String? = (
     listOf(post.imageUrl) + post.contentImages + listOfNotNull(post.directLinkUrl, post.linkUrl)
@@ -90,6 +93,7 @@ fun PostDetailScreen(
     onShare: () -> Unit = {},
     onHashtagClick: (String) -> Unit = {},
     onDownloadClick: (String, String) -> Unit = { _, _ -> },
+    hazeState: HazeState? = null,
     modifier: Modifier = Modifier
 ) {
     BackHandler { onBack() }
@@ -542,10 +546,12 @@ fun PostDetailScreen(
 
             // Description
             item {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
+        GlassSurface(
+            hazeState = hazeState,
+            shape = RoundedCornerShape(24.dp),
+            modifier = Modifier.fillMaxWidth(),
+            tint = Color.White.copy(alpha = 0.08f)
+        ) {
                     Column(modifier = Modifier.padding(14.dp)) {
                         Text(
                             text = "About This Gallery",
@@ -576,10 +582,11 @@ fun PostDetailScreen(
 
             // v8-style compact download actions: free is rewarded; premium/direct require paid access.
             item {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
+                GlassSurface(
+                    hazeState = hazeState,
+                    shape = RoundedCornerShape(26.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    tint = Color.White.copy(alpha = 0.08f)
                 ) {
                     Column(
                         modifier = Modifier.padding(14.dp),
@@ -1662,7 +1669,7 @@ private fun CompactDownloadActionButton(
 ) {
     Surface(
         color = containerColor,
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(24.dp),
         shadowElevation = 2.dp,
         modifier = Modifier
             .width(142.dp)

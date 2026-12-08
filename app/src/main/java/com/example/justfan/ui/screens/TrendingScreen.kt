@@ -34,8 +34,11 @@ import com.example.justfan.ui.components.animatedNeonBorder
 import com.example.justfan.ui.components.resolvePostThumbnailUrl
 import com.example.justfan.ui.components.resolvePostVideoUrl
 import com.example.justfan.ui.components.springPressClickable
+import com.example.justfan.ui.components.GlassSurface
+import com.example.justfan.ui.components.hazeSourceIfAvailable
 import com.example.justfan.ui.theme.DangerRed
 import com.example.justfan.ui.theme.GoldAccent
+import dev.chrisbanes.haze.HazeState
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -44,6 +47,7 @@ fun TrendingScreen(
     onPostClick: (String) -> Unit,
     onDownloadClick: (String) -> Unit = {},
     isPaidOrLegendary: Boolean = false,
+    hazeState: HazeState? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -74,8 +78,9 @@ fun TrendingScreen(
     ) { paddingValues ->
         LazyColumn(
             modifier = modifier
-                .fillMaxSize()
-                .padding(paddingValues)
+            .fillMaxSize()
+            .hazeSourceIfAvailable(hazeState)
+            .padding(paddingValues)
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             contentPadding = PaddingValues(bottom = 80.dp)
@@ -96,9 +101,9 @@ fun TrendingScreen(
                 val posterUrl = remember(post.id, post.imageUrl, post.contentImages) {
                     resolvePostThumbnailUrl(post) ?: post.imageUrl
                 }
-                Card(
+                GlassSurface(
+                    hazeState = hazeState,
                     shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
                     modifier = Modifier
                         .testTag("trending_row_$rank")
                         .fillMaxWidth()

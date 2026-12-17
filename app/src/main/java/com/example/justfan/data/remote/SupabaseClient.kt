@@ -3149,9 +3149,9 @@ object SupabaseClient {
         val deletedIds = mutableSetOf<String>()
         try {
             val filterQuery = if (!postId.isNullOrBlank()) {
-                "upload_requests?select=id,title,caption,description,status,created_at,updated_at&host=eq.post_comment&title=eq.$postId&order=created_at.asc&limit=500"
+                "upload_requests?select=id,title,caption,description,status,created_at,updated_at&host=eq.post_comment&title=eq.$postId&order=created_at.desc&limit=500"
             } else {
-                "upload_requests?select=id,title,caption,description,status,created_at,updated_at&host=eq.post_comment&order=created_at.asc&limit=1000"
+                "upload_requests?select=id,title,caption,description,status,created_at,updated_at&host=eq.post_comment&order=created_at.desc&limit=1000"
             }
             val request = Request.Builder()
                 .url("$baseUrl/rest/v1/$filterQuery")
@@ -3199,9 +3199,9 @@ object SupabaseClient {
             // 1. Query primary `public.post_comments` table in Supabase using OkHttpClient
             runCatching {
                 val query = if (!postId.isNullOrBlank()) {
-                    "post_comments?select=*&post_id=eq.$postId&order=created_at.asc&limit=500"
+                    "post_comments?select=*&post_id=eq.$postId&order=created_at.desc&limit=500"
                 } else {
-                    "post_comments?select=*&order=created_at.asc&limit=1000"
+                    "post_comments?select=*&order=created_at.desc&limit=1000"
                 }
                 val request = Request.Builder()
                     .url("$baseUrl/rest/v1/$query")
@@ -3243,7 +3243,7 @@ object SupabaseClient {
                 }
             }
 
-            val sorted = merged.values.sortedBy { it.createdAt }
+            val sorted = merged.values.sortedByDescending { it.createdAt }
             Result.success(sorted)
         } catch (e: Exception) {
             Log.w(TAG, "fetchComments warning: ${e.message}")
@@ -3253,20 +3253,27 @@ object SupabaseClient {
 
     private fun postToPostCommentsEndpoint(payload: JSONObject, writeToken: String): Boolean {
         return try {
-            val request = Request.Builder()
-                .url("$baseUrl/rest/v1/post_comments")
-                .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-                .header("apikey", apiKey)
-                .header("Authorization", "Bearer $writeToken")
-                .header("Content-Type", "application/json")
-                .header("Prefer", "resolution=merge-duplicates,return=minimal")
-                .build()
-            okHttpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    Log.w(TAG, "post_comments insert attempt HTTP ${response.code}: ${response.body?.string()}")
+            fun executeAttempt(authToken: String): Int {
+                val request = Request.Builder()
+                    .url("$baseUrl/rest/v1/post_comments")
+                    .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+                    .header("apikey", apiKey)
+                    .header("Authorization", "Bearer $authToken")
+                    .header("Content-Type", "application/json")
+                    .header("Prefer", "resolution=merge-duplicates,return=minimal")
+                    .build()
+                okHttpClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) {
+                        Log.w(TAG, "post_comments insert attempt HTTP ${response.code}: ${response.body?.string()}")
+                    }
+                    return response.code
                 }
-                response.isSuccessful
             }
+            var code = executeAttempt(writeToken)
+            if ((code == 401 || code == 403) && writeToken != apiKey) {
+                code = executeAttempt(apiKey)
+            }
+            code in 200..299
         } catch (e: Exception) {
             Log.w(TAG, "postToPostCommentsEndpoint error: ${e.message}")
             false
@@ -3294,13 +3301,18 @@ object SupabaseClient {
         } else {
             UUID.nameUUIDFromBytes("justfan:comment:${comment.id}".toByteArray()).toString()
         }
+        val dbPostUuid = if (comment.postId.matches(Regex("^[0-9a-fA-F-]{36}$"))) {
+            comment.postId
+        } else {
+            UUID.nameUUIDFromBytes("justfan:post:${comment.postId}".toByteArray()).toString()
+        }
 
         // 1. Insert into `public.post_comments` table in Supabase
         val candidatePayloads = listOf(
             // Primary live schema: id (uuid), post_id (uuid), user_id (uuid), device_id (text), author_name (text), content (text)
             JSONObject().apply {
                 put("id", dbCommentUuid)
-                put("post_id", comment.postId)
+                put("post_id", dbPostUuid)
                 put("user_id", dbUserUuid)
                 put("device_id", comment.deviceId)
                 put("author_name", comment.authorName)
@@ -3310,7 +3322,7 @@ object SupabaseClient {
             // Fallback without device_id
             JSONObject().apply {
                 put("id", dbCommentUuid)
-                put("post_id", comment.postId)
+                put("post_id", dbPostUuid)
                 put("user_id", dbUserUuid)
                 put("author_name", comment.authorName)
                 put("content", comment.content)
@@ -3319,7 +3331,7 @@ object SupabaseClient {
             // Fallback if user_id is text
             JSONObject().apply {
                 put("id", dbCommentUuid)
-                put("post_id", comment.postId)
+                put("post_id", dbPostUuid)
                 put("user_id", comment.userId)
                 put("device_id", comment.deviceId)
                 put("author_name", comment.authorName)
@@ -3344,18 +3356,9 @@ object SupabaseClient {
                 put("caption", comment.id)
                 put("description", serializeCommentPayload(comment).toString())
             }
-            val ledgerReq = Request.Builder()
-                .url("$baseUrl/rest/v1/upload_requests")
-                .post(ledgerPayload.toString().toRequestBody(JSON_MEDIA_TYPE))
-                .header("apikey", apiKey)
-                .header("Authorization", "Bearer $writeToken")
-                .header("Content-Type", "application/json")
-                .header("Prefer", "return=minimal")
-                .build()
-            okHttpClient.newCall(ledgerReq).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    ledgerSaved = true
-                }
+            val res = executePost("upload_requests", ledgerPayload.toString(), writeToken)
+            if (res.isSuccess) {
+                ledgerSaved = true
             }
         }
 

@@ -19,11 +19,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.justfan.data.model.ActivityEntity
+import com.example.justfan.data.notification.BackgroundNotificationWorker
 import com.example.justfan.data.notification.OneSignalManager
 import com.example.justfan.ui.theme.GoldAccent
 import com.example.justfan.ui.theme.SuccessGreen
 import java.text.SimpleDateFormat
 import java.util.*
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -38,10 +40,17 @@ fun NotificationsScreen(
     onOpenSupportChat: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val dateFormat = remember { SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()) }
     val permissionGranted by OneSignalManager.permissionGranted.collectAsState()
+    val pushDiagnostics by OneSignalManager.pushDiagnostics.collectAsState()
     var statusBanner by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        OneSignalManager.refreshPushDiagnostics(context)
+        BackgroundNotificationWorker.schedulePeriodicSync(context)
+    }
 
     Scaffold(
         topBar = {
@@ -93,6 +102,7 @@ fun NotificationsScreen(
             contentPadding = PaddingValues(bottom = 80.dp)
         ) {
             item {
+                val fcmReady = pushDiagnostics.fcmConfigPresent && !pushDiagnostics.oneSignalPushToken.isNullOrBlank()
                 Card(
                     shape = RoundedCornerShape(14.dp),
                     colors = CardDefaults.cardColors(
@@ -109,7 +119,10 @@ fun NotificationsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.weight(1f)
+                            ) {
                                 Icon(
                                     imageVector = if (permissionGranted) Icons.Default.Verified else Icons.Default.Notifications,
                                     contentDescription = null,
@@ -118,7 +131,7 @@ fun NotificationsScreen(
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = "OneSignal v5 + Supabase Live Sync",
+                                    text = "OneSignal v5 + Background Sync",
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 14.sp
                                 )
@@ -137,11 +150,75 @@ fun NotificationsScreen(
                             }
                         }
 
-                        Text(
-                            text = "Real-time alerts for new requests, payment proofs, comments, support messages, new users, and posts.",
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        // Diagnostic pills for Background WorkManager & OneSignal/FCM Killed-App Push
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.65f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "WorkManager Background Sync",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = "ACTIVE (Every 15m)",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = SuccessGreen
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "OneSignal FCM Push Token",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = when {
+                                            fcmReady -> "FCM REGISTERED"
+                                            !pushDiagnostics.fcmConfigPresent -> "NO google-services.json"
+                                            else -> "SYNCING TOKEN…"
+                                        },
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = when {
+                                            fcmReady -> SuccessGreen
+                                            !pushDiagnostics.fcmConfigPresent -> Color(0xFFEF4444)
+                                            else -> GoldAccent
+                                        }
+                                    )
+                                }
+                                if (pushDiagnostics.lastBackgroundSyncAt > 0L) {
+                                    Text(
+                                        text = "Last background check: ${dateFormat.format(Date(pushDiagnostics.lastBackgroundSyncAt))}",
+                                        fontSize = 10.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (!pushDiagnostics.fcmConfigPresent) {
+                                    Text(
+                                        text = "Note: Instant OneSignal push when swiped closed requires Firebase google-services.json matching App ID ${OneSignalManager.APP_ID.take(8)}…. Background WorkManager polling handles alerts automatically every 15 minutes in the meantime.",
+                                        fontSize = 10.sp,
+                                        lineHeight = 13.sp,
+                                        color = GoldAccent
+                                    )
+                                }
+                            }
+                        }
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -151,8 +228,9 @@ fun NotificationsScreen(
                                 onClick = {
                                     scope.launch {
                                         val granted = OneSignalManager.requestPushPermissionSuspend(true)
+                                        OneSignalManager.refreshPushDiagnostics(context)
                                         statusBanner = if (granted) {
-                                            "Push notifications enabled via OneSignal v5! ✓"
+                                            "Push notifications synced via OneSignal v5! ✓"
                                         } else {
                                             "Requested Android 13+ POST_NOTIFICATIONS permission."
                                         }
@@ -161,6 +239,7 @@ fun NotificationsScreen(
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .weight(1f)
+                                    .heightIn(min = 48.dp)
                                     .testTag("request_push_permission_button")
                             ) {
                                 Icon(
@@ -170,7 +249,35 @@ fun NotificationsScreen(
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    if (permissionGranted) "Re-Sync Push" else "Enable Push Alerts",
+                                    if (permissionGranted) "Re-Sync Push" else "Enable Push",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    BackgroundNotificationWorker.triggerImmediateCheck(context)
+                                    statusBanner = "Background notification check started…"
+                                    scope.launch {
+                                        delay(2000L)
+                                        OneSignalManager.refreshPushDiagnostics(context)
+                                    }
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("run_background_sync_button")
+                            ) {
+                                Icon(
+                                    Icons.Default.Sync,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    "Check Now",
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold
                                 )

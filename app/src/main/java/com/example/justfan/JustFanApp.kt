@@ -6,6 +6,7 @@ import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
 import coil.request.CachePolicy
+import com.example.justfan.data.notification.BackgroundNotificationWorker
 import com.example.justfan.data.notification.OneSignalManager
 import com.example.justfan.data.remote.ApiKeyPoolManager
 import com.example.justfan.util.MediaCacheManager
@@ -31,6 +32,9 @@ class JustFanApp : Application(), ImageLoaderFactory {
 
         // Initialize OneSignal SDK v5, notification channels, and listeners once via OneSignalManager
         OneSignalManager.initialize(this)
+
+        // Schedule persistent WorkManager background notification check so alerts continue if cleared from recents
+        BackgroundNotificationWorker.schedulePeriodicSync(this)
     }
 
     override fun newImageLoader(): ImageLoader {

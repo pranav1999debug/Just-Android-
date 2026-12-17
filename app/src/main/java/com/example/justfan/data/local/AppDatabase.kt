@@ -20,13 +20,13 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface CommentDao {
-    @Query("SELECT * FROM comments ORDER BY createdAt ASC")
+    @Query("SELECT * FROM comments ORDER BY createdAt DESC")
     fun getAllComments(): Flow<List<CommentEntity>>
 
-    @Query("SELECT * FROM comments ORDER BY createdAt ASC")
+    @Query("SELECT * FROM comments ORDER BY createdAt DESC")
     suspend fun getAllCommentsList(): List<CommentEntity>
 
-    @Query("SELECT * FROM comments WHERE postId = :postId ORDER BY createdAt ASC")
+    @Query("SELECT * FROM comments WHERE postId = :postId ORDER BY createdAt DESC")
     fun getCommentsForPost(postId: String): Flow<List<CommentEntity>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)

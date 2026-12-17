@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -713,11 +714,22 @@ fun PostDetailScreen(
                 }
             }
 
-            // Comments Section
+            // Comments Section (Top Composer + Scrollable Latest-First ListView)
             item {
+                val sortedComments = remember(comments) {
+                    comments.sortedByDescending { it.createdAt }
+                }
+                val commentsListState = rememberLazyListState()
+
+                LaunchedEffect(sortedComments.firstOrNull()?.id) {
+                    if (sortedComments.isNotEmpty()) {
+                        commentsListState.animateScrollToItem(0)
+                    }
+                }
+
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
@@ -727,33 +739,100 @@ fun PostDetailScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Community Comments (${comments.size})",
+                                text = "Community Comments (${sortedComments.size})",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
-                            if (currentAuthorName.isNotBlank()) {
-                                val maskedSelf = com.example.justfan.util.UsernameMasker.maskUsername(currentAuthorName)
-                                Surface(
-                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                                    shape = RoundedCornerShape(50)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                if (currentAuthorName.isNotBlank()) {
+                                    val maskedSelf = com.example.justfan.util.UsernameMasker.maskUsername(currentAuthorName)
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                        shape = RoundedCornerShape(50)
+                                    ) {
+                                        Text(
+                                            text = "ID: $maskedSelf",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { onRefreshComments() },
+                                    modifier = Modifier.testTag("comments_refresh_button")
                                 ) {
-                                    Text(
-                                        text = "ID: $maskedSelf",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    Icon(
+                                        imageVector = Icons.Default.Refresh,
+                                        contentDescription = "Refresh comments",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
                                     )
                                 }
                             }
                         }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        // 1. Composer Row placed at TOP above newest comments
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedTextField(
+                                value = newCommentText,
+                                onValueChange = { newCommentText = it },
+                                placeholder = {
+                                    Text(
+                                        if (currentAuthorName.isNotBlank()) {
+                                            "Comment as $currentAuthorName…"
+                                        } else {
+                                            "Write a comment…"
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                singleLine = true,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .testTag("comment_input_field")
+                                    .weight(1f)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Button(
+                                onClick = {
+                                    val trimmed = newCommentText.trim()
+                                    if (trimmed.isNotBlank()) {
+                                        onAddComment(trimmed)
+                                        newCommentText = ""
+                                        coroutineScope.launch {
+                                            commentsListState.animateScrollToItem(0)
+                                        }
+                                    }
+                                },
+                                enabled = newCommentText.isNotBlank(),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("comment_send_button")
+                            ) {
+                                Icon(Icons.Default.Send, contentDescription = "Send comment")
+                            }
+                        }
+
                         Spacer(modifier = Modifier.height(10.dp))
 
-                        if (comments.isEmpty()) {
+                        // 2. Scrollable LazyColumn ListView with latest comments on top
+                        if (sortedComments.isEmpty()) {
                             val maskedSelf = com.example.justfan.util.UsernameMasker.maskUsername(currentAuthorName)
                             Surface(
                                 color = MaterialTheme.colorScheme.surface.copy(alpha = 0.6f),
-                                shape = RoundedCornerShape(8.dp),
+                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(vertical = 4.dp)
@@ -766,149 +845,153 @@ fun PostDetailScreen(
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.padding(12.dp)
+                                    modifier = Modifier.padding(14.dp)
                                 )
                             }
                         } else {
-                            comments.forEach { comment ->
-                                val canDelete = isAdmin ||
-                                    (currentUserId.isNotBlank() && comment.userId == currentUserId) ||
-                                    (currentAuthorName.isNotBlank() && comment.authorName == currentAuthorName) ||
-                                    (currentDeviceId.isNotBlank() && comment.deviceId == currentDeviceId)
-                                val rawHandle = comment.authorName.ifBlank {
-                                    comment.userId.ifBlank { "anon_fan" }
-                                }
-                                val displayHandle = com.example.justfan.util.UsernameMasker.maskUsername(rawHandle)
-                                val timeAgoText = remember(comment.createdAt) {
-                                    val diffSec = ((System.currentTimeMillis() - comment.createdAt) / 1000L).coerceAtLeast(0L)
-                                    when {
-                                        diffSec < 60L -> "Just now"
-                                        diffSec < 3600L -> "${diffSec / 60L}m ago"
-                                        diffSec < 86400L -> "${diffSec / 3600L}h ago"
-                                        else -> "${diffSec / 86400L}d ago"
-                                    }
-                                }
-
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surface,
-                                    shape = RoundedCornerShape(8.dp),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 4.dp)
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.Top
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                            ) {
-                                                Text(
-                                                    text = displayHandle,
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = MaterialTheme.colorScheme.primary
-                                                )
-                                                if (comment.userId.startsWith("anon_") && comment.userId != displayHandle) {
-                                                    Text(
-                                                        text = "(${comment.userId})",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                    )
-                                                }
-                                                Text(
-                                                    text = "• $timeAgoText",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-                                            Spacer(modifier = Modifier.height(3.dp))
-                                            Text(
-                                                text = comment.content,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                        }
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            IconButton(
-                                                onClick = {
-                                                    copyToClipboard(
-                                                        context,
-                                                        comment.content,
-                                                        "Comment copied to clipboard"
-                                                    )
-                                                },
-                                                modifier = Modifier
-                                                    .size(32.dp)
-                                                    .testTag("copy_comment_${comment.id}")
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.ContentCopy,
-                                                    contentDescription = "Copy comment",
-                                                    tint = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.size(15.dp)
-                                                )
-                                            }
-                                            if (canDelete) {
-                                                IconButton(
-                                                    onClick = { onDeleteComment(comment.id) },
-                                                    modifier = Modifier
-                                                        .size(32.dp)
-                                                        .testTag("delete_comment_${comment.id}")
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.Delete,
-                                                        contentDescription = "Delete comment",
-                                                        tint = DangerRed,
-                                                        modifier = Modifier.size(16.dp)
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Latest comments on top",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (sortedComments.size > 3) {
+                                    Text(
+                                        text = "Scroll to view all ${sortedComments.size}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
                                 }
                             }
-                        }
 
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            OutlinedTextField(
-                                value = newCommentText,
-                                onValueChange = { newCommentText = it },
-                                placeholder = {
-                                    Text(
-                                        if (currentAuthorName.isNotBlank()) {
-                                            "Comment as $currentAuthorName…"
-                                        } else {
-                                            "Write a comment…"
-                                        }
-                                    )
-                                },
-                                singleLine = true,
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier
-                                    .testTag("comment_input_field")
-                                    .weight(1f)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Button(
-                                onClick = {
-                                    val trimmed = newCommentText.trim()
-                                    if (trimmed.isNotBlank()) {
-                                        onAddComment(trimmed)
-                                        newCommentText = ""
-                                    }
-                                },
-                                enabled = newCommentText.isNotBlank(),
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier.testTag("comment_send_button")
+                            Surface(
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.45f),
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                                ),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Icon(Icons.Default.Send, contentDescription = "Send")
+                                LazyColumn(
+                                    state = commentsListState,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    contentPadding = PaddingValues(8.dp),
+                                    modifier = Modifier
+                                        .testTag("comments_list_view")
+                                        .fillMaxWidth()
+                                        .heightIn(min = 96.dp, max = 380.dp)
+                                ) {
+                                    items(
+                                        items = sortedComments,
+                                        key = { it.id }
+                                    ) { comment ->
+                                        val canDelete = isAdmin ||
+                                            (currentUserId.isNotBlank() && comment.userId == currentUserId) ||
+                                            (currentAuthorName.isNotBlank() && comment.authorName == currentAuthorName) ||
+                                            (currentDeviceId.isNotBlank() && comment.deviceId == currentDeviceId)
+                                        val rawHandle = comment.authorName.ifBlank {
+                                            comment.userId.ifBlank { "anon_fan" }
+                                        }
+                                        val displayHandle = com.example.justfan.util.UsernameMasker.maskUsername(rawHandle)
+                                        val timeAgoText = remember(comment.createdAt) {
+                                            val diffSec = ((System.currentTimeMillis() - comment.createdAt) / 1000L).coerceAtLeast(0L)
+                                            when {
+                                                diffSec < 60L -> "Just now"
+                                                diffSec < 3600L -> "${diffSec / 60L}m ago"
+                                                diffSec < 86400L -> "${diffSec / 3600L}h ago"
+                                                else -> "${diffSec / 86400L}d ago"
+                                            }
+                                        }
+
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.surface,
+                                            shape = RoundedCornerShape(10.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .animateItem()
+                                                .testTag("comment_item_${comment.id}")
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(start = 12.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                                                verticalAlignment = Alignment.Top
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = displayHandle,
+                                                            style = MaterialTheme.typography.labelMedium,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = MaterialTheme.colorScheme.primary
+                                                        )
+                                                        if (comment.userId.startsWith("anon_") && comment.userId != displayHandle) {
+                                                            Text(
+                                                                text = "(${comment.userId})",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                            )
+                                                        }
+                                                        Text(
+                                                            text = "• $timeAgoText",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                    Spacer(modifier = Modifier.height(4.dp))
+                                                    Text(
+                                                        text = comment.content,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurface
+                                                    )
+                                                }
+                                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                                    IconButton(
+                                                        onClick = {
+                                                            copyToClipboard(
+                                                                context,
+                                                                comment.content,
+                                                                "Comment copied to clipboard"
+                                                            )
+                                                        },
+                                                        modifier = Modifier.testTag("copy_comment_${comment.id}")
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.ContentCopy,
+                                                            contentDescription = "Copy comment",
+                                                            tint = MaterialTheme.colorScheme.primary,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                    }
+                                                    if (canDelete) {
+                                                        IconButton(
+                                                            onClick = { onDeleteComment(comment.id) },
+                                                            modifier = Modifier.testTag("delete_comment_${comment.id}")
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Default.Delete,
+                                                                contentDescription = "Delete comment",
+                                                                tint = DangerRed,
+                                                                modifier = Modifier.size(17.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }

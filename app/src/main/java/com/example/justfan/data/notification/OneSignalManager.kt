@@ -24,6 +24,8 @@ import com.onesignal.notifications.INotificationClickEvent
 import com.onesignal.notifications.INotificationClickListener
 import com.onesignal.notifications.INotificationLifecycleListener
 import com.onesignal.notifications.INotificationWillDisplayEvent
+import com.onesignal.user.subscriptions.IPushSubscriptionObserver
+import com.onesignal.user.subscriptions.PushSubscriptionChangedState
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
@@ -52,8 +54,19 @@ object OneSignalManager {
     private const val KEY_SEEN_ACTIVITY_IDS = "seen_activity_ids"
     private const val KEY_ALERTED_ACTIVITY_IDS = "alerted_activity_ids"
     private const val KEY_BASELINE_INITIALIZED = "activity_baseline_initialized_v2"
+    private const val KEY_LAST_BG_SYNC_AT = "last_background_sync_at"
     private const val CHANNEL_ID = "justfan_push_alerts"
     private const val CHANNEL_NAME = "JUSTFAN Push Notifications"
+
+    data class PushDiagnosticsState(
+        val notificationPermissionGranted: Boolean = false,
+        val fcmConfigPresent: Boolean = false,
+        val oneSignalSubscriptionId: String? = null,
+        val oneSignalPushToken: String? = null,
+        val oneSignalOptedIn: Boolean = false,
+        val backgroundWorkerScheduled: Boolean = true,
+        val lastBackgroundSyncAt: Long = 0L
+    )
 
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var initialized = false
@@ -70,6 +83,9 @@ object OneSignalManager {
 
     private val _permissionGranted = MutableStateFlow(false)
     val permissionGranted: StateFlow<Boolean> = _permissionGranted.asStateFlow()
+
+    private val _pushDiagnostics = MutableStateFlow(PushDiagnosticsState())
+    val pushDiagnostics: StateFlow<PushDiagnosticsState> = _pushDiagnostics.asStateFlow()
 
     private val _pendingTargetScreen = MutableStateFlow<String?>(null)
     val pendingTargetScreen: StateFlow<String?> = _pendingTargetScreen.asStateFlow()
@@ -255,10 +271,62 @@ object OneSignalManager {
                 }
             })
 
+            OneSignal.User.pushSubscription.addObserver(object : IPushSubscriptionObserver {
+                override fun onPushSubscriptionChange(state: PushSubscriptionChangedState) {
+                    refreshPushDiagnostics(appCtx)
+                }
+            })
+
+            if (_permissionGranted.value) {
+                runCatching { OneSignal.User.pushSubscription.optIn() }
+            }
+            refreshPushDiagnostics(appCtx)
             Log.i(TAG, "OneSignal v5 initialized with App ID: $APP_ID")
         } catch (e: Throwable) {
             Log.w(TAG, "OneSignal v5 initialization note: ${e.message}")
+            refreshPushDiagnostics(appCtx)
         }
+    }
+
+    fun refreshPushDiagnostics(context: Context? = null) {
+        val ctx = context?.applicationContext ?: appContext ?: return
+        val hasOsPerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        } else {
+            NotificationManagerCompat.from(ctx).areNotificationsEnabled()
+        }
+        val oneSignalPerm = runCatching { OneSignal.Notifications.permission }.getOrDefault(false)
+        val permGranted = hasOsPerm || oneSignalPerm
+        _permissionGranted.value = permGranted
+
+        val senderRes = ctx.resources.getIdentifier("gcm_defaultSenderId", "string", ctx.packageName)
+        val googleAppRes = ctx.resources.getIdentifier("google_app_id", "string", ctx.packageName)
+        val fcmPresent = (senderRes != 0 && runCatching { ctx.getString(senderRes).isNotBlank() }.getOrDefault(false)) ||
+            (googleAppRes != 0 && runCatching { ctx.getString(googleAppRes).isNotBlank() }.getOrDefault(false))
+
+        val subId = runCatching { OneSignal.User.pushSubscription.id.takeIf { it.isNotBlank() } }.getOrNull()
+        val pushToken = runCatching { OneSignal.User.pushSubscription.token.takeIf { it.isNotBlank() } }.getOrNull()
+        val optedIn = runCatching { OneSignal.User.pushSubscription.optedIn }.getOrDefault(false)
+        val lastBgSync = ctx.getSharedPreferences(READ_PREFS, Context.MODE_PRIVATE).getLong(KEY_LAST_BG_SYNC_AT, 0L)
+
+        _pushDiagnostics.value = PushDiagnosticsState(
+            notificationPermissionGranted = permGranted,
+            fcmConfigPresent = fcmPresent,
+            oneSignalSubscriptionId = subId,
+            oneSignalPushToken = pushToken,
+            oneSignalOptedIn = optedIn,
+            backgroundWorkerScheduled = true,
+            lastBackgroundSyncAt = lastBgSync
+        )
+    }
+
+    fun recordLastBackgroundSyncTime(context: Context, timestampMs: Long = System.currentTimeMillis()) {
+        val ctx = context.applicationContext ?: context
+        ctx.getSharedPreferences(READ_PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putLong(KEY_LAST_BG_SYNC_AT, timestampMs)
+            .apply()
+        refreshPushDiagnostics(ctx)
     }
 
     private fun createNotificationChannel(context: Context) {
@@ -285,6 +353,10 @@ object OneSignalManager {
         return try {
             val granted = OneSignal.Notifications.requestPermission(fallbackToSettings)
             _permissionGranted.value = granted
+            if (granted) {
+                runCatching { OneSignal.User.pushSubscription.optIn() }
+            }
+            refreshPushDiagnostics()
             Log.i(TAG, "OneSignal.Notifications.requestPermission($fallbackToSettings) -> $granted")
             granted
         } catch (e: Throwable) {

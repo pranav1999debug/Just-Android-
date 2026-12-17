@@ -1335,15 +1335,60 @@ class JustFanRepository(private val context: Context) {
         recordPostClick(postId)
     }
 
+    private fun getCommentSyncPrefs(): SharedPreferences =
+        context.getSharedPreferences("justfan_comment_sync_prefs", Context.MODE_PRIVATE)
+
+    private fun getPendingCommentIds(): Set<String> =
+        getCommentSyncPrefs().getStringSet("pending_comment_ids", emptySet()).orEmpty().toSet()
+
+    private fun addPendingCommentId(id: String) {
+        val updated = getPendingCommentIds() + id
+        getCommentSyncPrefs().edit().putStringSet("pending_comment_ids", updated).apply()
+    }
+
+    private fun removePendingCommentId(id: String) {
+        val current = getPendingCommentIds()
+        if (id in current) {
+            getCommentSyncPrefs().edit().putStringSet("pending_comment_ids", current - id).apply()
+        }
+    }
+
+    private fun getDeletedCommentIds(): Set<String> =
+        getCommentSyncPrefs().getStringSet("deleted_comment_ids", emptySet()).orEmpty().toSet()
+
+    private fun addDeletedCommentId(id: String) {
+        val updated = getDeletedCommentIds() + id
+        getCommentSyncPrefs().edit().putStringSet("deleted_comment_ids", updated).apply()
+    }
+
     suspend fun refreshComments(postId: String? = null) {
+        // Retry any pending local comments that haven't confirmed upload yet
+        val pendingIds = getPendingCommentIds()
+        val deletedIds = getDeletedCommentIds()
+        val existingLocal = commentDao.getAllCommentsList()
+        if (pendingIds.isNotEmpty()) {
+            val current = _userProfile.value
+            val isSignedInMember = current.isSignedIn && current.id.isNotBlank() && current.id != "guest_user"
+            val token = if (isSignedInMember) ensureValidAccessToken(current) else null
+            existingLocal.filter { it.id in pendingIds && it.id !in deletedIds }.forEach { pending ->
+                val uploadRes = SupabaseClient.insertComment(pending, token)
+                if (uploadRes.isSuccess) {
+                    removePendingCommentId(pending.id)
+                }
+            }
+        }
+
         val res = SupabaseClient.fetchComments(postId)
         if (res.isSuccess) {
-            val remoteComments = res.getOrNull().orEmpty()
+            val remoteComments = res.getOrNull().orEmpty().filter { it.id !in deletedIds }
             val remoteIds = remoteComments.map { it.id }.toSet()
-            val existingLocal = commentDao.getAllCommentsList()
-            for (local in existingLocal) {
+            val stillPendingIds = getPendingCommentIds()
+            val now = System.currentTimeMillis()
+            val latestLocal = commentDao.getAllCommentsList()
+            for (local in latestLocal) {
                 val matchesScope = postId.isNullOrBlank() || local.postId == postId
-                if (matchesScope && local.id !in remoteIds && remoteComments.isNotEmpty()) {
+                val isProtectedNewLocal = local.id in stillPendingIds || (now - local.createdAt) < 120_000L
+                if (matchesScope && !isProtectedNewLocal && local.id !in remoteIds && remoteComments.isNotEmpty()) {
                     commentDao.deleteComment(local.id)
                 }
             }
@@ -1379,13 +1424,17 @@ class JustFanRepository(private val context: Context) {
             createdAt = System.currentTimeMillis()
         )
 
-        // Optimistically insert into local Room cache so UI updates immediately
+        // Track as pending and optimistically insert into local Room cache so UI updates immediately
+        addPendingCommentId(comment.id)
         commentDao.insertComment(comment)
         OneSignalManager.markAlertedOnDevice("comment_${comment.id}", context)
 
-        // Sync to remote Supabase in background / current coroutine
+        // Sync to remote Supabase and clear pending flag once confirmed
         val token = if (isSignedInMember) ensureValidAccessToken(current) else null
-        SupabaseClient.insertComment(comment, token)
+        val uploadRes = SupabaseClient.insertComment(comment, token)
+        if (uploadRes.isSuccess) {
+            removePendingCommentId(comment.id)
+        }
 
         // Fire global push notification with post_id so clicking the push opens this post's content page
         val matchedPost = postDao.getAllPostsList().find { it.id == postId }
@@ -1401,6 +1450,8 @@ class JustFanRepository(private val context: Context) {
     }
 
     suspend fun deleteComment(commentId: String, postId: String): Result<Boolean> {
+        removePendingCommentId(commentId)
+        addDeletedCommentId(commentId)
         commentDao.deleteComment(commentId)
         val current = _userProfile.value
         val token = if (current.isSignedIn && current.id != "guest_user") {

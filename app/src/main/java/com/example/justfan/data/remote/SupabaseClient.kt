@@ -124,6 +124,15 @@ object SupabaseClient {
         val activeUsersByCountry: Map<String, Int>
     )
 
+    data class UserPresence(
+        val userId: String?,
+        val email: String?,
+        val lastSeenAt: Long
+    ) {
+        fun isOnline(now: Long = System.currentTimeMillis()): Boolean =
+            lastSeenAt > 0L && now - lastSeenAt <= 5L * 60L * 1000L
+    }
+
     suspend fun recordActivitySession(deviceId: String, userId: String?, email: String?, countryCode: String?): Result<Boolean> = withContext(Dispatchers.IO) {
         runCatching {
             val conn = openConnection("user_activity_sessions?on_conflict=device_id", "POST")
@@ -172,6 +181,34 @@ object SupabaseClient {
                 }
             }
             ActivityAnalytics(lastEmail, lastAt, current, monthly, countries)
+        }
+    }
+
+    suspend fun fetchUserPresence(limit: Int = 1000): Result<Map<String, UserPresence>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val conn = openConnection(
+                "user_activity_sessions?select=user_id,user_email,last_seen_at&order=last_seen_at.desc&limit=$limit",
+                "GET"
+            )
+            val code = conn.responseCode
+            if (code !in 200..299) error("User presence read failed (HTTP $code)")
+            val arr = JSONArray(conn.inputStream.bufferedReader().readText())
+            conn.disconnect()
+            val result = linkedMapOf<String, UserPresence>()
+            for (i in 0 until arr.length()) {
+                val item = arr.getJSONObject(i)
+                val userId = item.optString("user_id", "").takeIf { it.isNotBlank() && it != "null" }
+                val email = item.optString("user_email", "")
+                    .takeIf { it.isNotBlank() && it != "null" }
+                    ?.trim()
+                    ?.lowercase()
+                val lastSeen = parseIsoToMillis(item.optString("last_seen_at", ""))
+                if (lastSeen <= 0L) continue
+                val presence = UserPresence(userId, email, lastSeen)
+                userId?.let { result[it] = presence }
+                email?.let { result[it] = presence }
+            }
+            result
         }
     }
 

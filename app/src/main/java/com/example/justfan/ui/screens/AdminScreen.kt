@@ -426,9 +426,16 @@ fun AdminUsersTab(
     val remoteVersionConfig by VersionGateManager.remoteConfig.collectAsState()
     var versionSyncBanner by remember { mutableStateOf<String?>(null) }
     var activityAnalytics by remember { mutableStateOf<SupabaseClient.ActivityAnalytics?>(null) }
-    LaunchedEffect(Unit) {
+    var userPresence by remember { mutableStateOf<Map<String, SupabaseClient.UserPresence>>(emptyMap()) }
+    suspend fun loadActivity() {
         activityAnalytics = SupabaseClient.fetchActivityAnalytics().getOrNull()
+        userPresence = SupabaseClient.fetchUserPresence().getOrDefault(emptyMap())
     }
+    LaunchedEffect(Unit) {
+        loadActivity()
+    }
+    val now = System.currentTimeMillis()
+    val onlineCount = users.count { (userPresence[it.id] ?: userPresence[it.email.lowercase()])?.isOnline(now) == true }
 
     LazyColumn(
         modifier = Modifier
@@ -523,7 +530,12 @@ fun AdminUsersTab(
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text("User Activity Analytics", fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                        IconButton(onClick = { onRefresh(); activityAnalytics = null }) {
+                        IconButton(onClick = {
+                            onRefresh()
+                            activityAnalytics = null
+                            userPresence = emptyMap()
+                            scope.launch { loadActivity() }
+                        }) {
                             Icon(Icons.Default.Refresh, contentDescription = "Refresh analytics")
                         }
                     }
@@ -533,6 +545,7 @@ fun AdminUsersTab(
                         val lastSeen = analytics.lastActiveAt?.let { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(it)) }.orEmpty()
                         Text("Last active: ${analytics.lastActiveEmail ?: "Anonymous device"}${if (lastSeen.isNotBlank()) " • $lastSeen" else ""}", fontSize = 11.sp)
                         Text("Current active (last 5 min): ${analytics.currentActiveUsers} • Monthly active (30 days): ${analytics.monthlyActiveUsers}", fontSize = 11.sp)
+                        Text("Online now: $onlineCount • User profiles below show joined date and last seen.", fontSize = 11.sp, color = SuccessGreen, fontWeight = FontWeight.Bold)
                         Text("By country: ${analytics.activeUsersByCountry.entries.joinToString { (country, count) -> "$country $count" }.ifBlank { "No country data" }}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
@@ -723,7 +736,24 @@ fun AdminUsersTab(
                 }
             }
         } else {
-            items(filtered, key = { it.id }) { user ->
+            items(
+                filtered.sortedWith(compareByDescending<UserEntity> {
+                    (userPresence[it.id] ?: userPresence[it.email.lowercase()])?.isOnline(now) == true
+                }.thenByDescending { it.joinedAt }),
+                key = { it.id }
+            ) { user ->
+                val presence = userPresence[user.id] ?: userPresence[user.email.lowercase()]
+                val isOnline = presence?.isOnline(now) == true
+                val joinedLabel = if (user.joinedAt > 0L) {
+                    DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(user.joinedAt))
+                } else {
+                    "Unknown"
+                }
+                val lastSeenLabel = when {
+                    isOnline -> "Online now"
+                    presence == null -> "Last seen unavailable"
+                    else -> formatTelegramLastSeen(presence.lastSeenAt, now)
+                }
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     shape = RoundedCornerShape(12.dp),
@@ -742,6 +772,20 @@ fun AdminUsersTab(
                             Column {
                                 Text(user.username, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                                 Text(user.email, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Surface(
+                                        color = if (isOnline) SuccessGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        shape = CircleShape,
+                                        modifier = Modifier.size(7.dp)
+                                    ) {}
+                                    Text(
+                                        text = lastSeenLabel,
+                                        fontSize = 11.sp,
+                                        color = if (isOnline) SuccessGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontWeight = if (isOnline) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                }
+                                Text("Joined $joinedLabel", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
 
                             val badgeColor = when (user.tier.lowercase()) {

@@ -33,6 +33,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.UUID
 
 class JustFanRepository(private val context: Context) {
@@ -84,6 +86,7 @@ class JustFanRepository(private val context: Context) {
     val supportMessages: StateFlow<List<SupabaseClient.SupportMessage>> = _supportMessages.asStateFlow()
 
     private val validThemeVariants = setOf("cyan", "purple", "crimson", "emerald", "gold", "rose")
+    private val tokenRefreshMutex = Mutex()
 
     init {
         scope.launch {
@@ -117,6 +120,13 @@ class JustFanRepository(private val context: Context) {
         }
         val resolvedExpiresAt = if (isProExpired) 0L else rawProExpiresAt
 
+        val savedAccess = (prefs.getString("user_access_token", null)
+            ?: prefs.getString("cached_token_$email", null))
+            ?.takeIf { it.isNotBlank() && it != SupabaseClient.apiKey }
+        val savedRefresh = (prefs.getString("user_refresh_token", null)
+            ?: prefs.getString("cached_refresh_$email", null))
+            ?.takeIf { it.isNotBlank() && !it.startsWith("bio_session_") }
+
         return UserProfile(
             id = prefs.getString("user_id", "guest_user") ?: "guest_user",
             username = prefs.getString("user_username", "Guest Fan") ?: "Guest Fan",
@@ -126,14 +136,16 @@ class JustFanRepository(private val context: Context) {
             tier = resolvedTier,
             isAdmin = isRey && isSignedIn,
             proExpiresAt = resolvedExpiresAt,
-            accessToken = prefs.getString("user_access_token", null) ?: prefs.getString("cached_token_$email", null),
-            refreshToken = prefs.getString("user_refresh_token", null) ?: prefs.getString("cached_refresh_$email", null),
+            accessToken = savedAccess,
+            refreshToken = savedRefresh,
             customWallpaperUri = prefs.getString("user_wallpaper_uri", null)
         )
     }
 
     private fun saveProfileToPrefs(profile: UserProfile) {
         val cleanEmail = profile.email.trim().lowercase()
+        val sanitizedAccess = profile.accessToken?.takeIf { it.isNotBlank() && it != SupabaseClient.apiKey }
+        val sanitizedRefresh = profile.refreshToken?.takeIf { it.isNotBlank() && !it.startsWith("bio_session_") }
         val editor = prefs.edit()
             .putBoolean("user_signed_in", profile.isSignedIn)
             .putString("user_id", profile.id)
@@ -143,17 +155,17 @@ class JustFanRepository(private val context: Context) {
             .putString("user_tier", profile.tier)
             .putBoolean("user_is_admin", profile.isAdmin && cleanEmail == "reytherapper12@gmail.com")
             .putLong("user_pro_expires_at", profile.proExpiresAt)
-            .putString("user_access_token", profile.accessToken)
-            .putString("user_refresh_token", profile.refreshToken)
+            .putString("user_access_token", sanitizedAccess)
+            .putString("user_refresh_token", sanitizedRefresh)
             .putString("user_wallpaper_uri", profile.customWallpaperUri)
 
         if (profile.isSignedIn && cleanEmail.isNotBlank()) {
             editor.putString("cached_uid_$cleanEmail", profile.id)
-            if (!profile.accessToken.isNullOrBlank()) {
-                editor.putString("cached_token_$cleanEmail", profile.accessToken)
+            if (!sanitizedAccess.isNullOrBlank()) {
+                editor.putString("cached_token_$cleanEmail", sanitizedAccess)
             }
-            if (!profile.refreshToken.isNullOrBlank()) {
-                editor.putString("cached_refresh_$cleanEmail", profile.refreshToken)
+            if (!sanitizedRefresh.isNullOrBlank()) {
+                editor.putString("cached_refresh_$cleanEmail", sanitizedRefresh)
             }
         }
         editor.apply()
@@ -246,23 +258,72 @@ class JustFanRepository(private val context: Context) {
         }
     }
 
-    private suspend fun ensureValidAccessToken(profile: UserProfile): String? {
-        val currentToken = profile.accessToken
-        val refresh = profile.refreshToken ?: prefs.getString("cached_refresh_${profile.email.trim().lowercase()}", null)
+    private suspend fun ensureValidAccessToken(
+        profile: UserProfile,
+        forceRefresh: Boolean = false
+    ): String? = tokenRefreshMutex.withLock {
+        val latest = _userProfile.value
+        val cleanEmail = latest.email.ifBlank { profile.email }.trim().lowercase()
+        val candidateToken = latest.accessToken?.takeIf { it.isNotBlank() && it != SupabaseClient.apiKey }
+            ?: profile.accessToken?.takeIf { it.isNotBlank() && it != SupabaseClient.apiKey }
+            ?: if (cleanEmail.isNotBlank()) {
+                prefs.getString("cached_token_$cleanEmail", null)?.takeIf { it.isNotBlank() && it != SupabaseClient.apiKey }
+            } else {
+                null
+            }
+
+        if (!forceRefresh && SupabaseClient.isJwtValid(candidateToken, leewaySeconds = 120L)) {
+            if (latest.isSignedIn && latest.accessToken != candidateToken) {
+                val synced = latest.copy(accessToken = candidateToken)
+                _userProfile.value = synced
+                saveProfileToPrefs(synced)
+            }
+            return@withLock candidateToken
+        }
+
+        val refresh = latest.refreshToken?.takeIf { it.isNotBlank() && !it.startsWith("bio_session_") }
+            ?: profile.refreshToken?.takeIf { it.isNotBlank() && !it.startsWith("bio_session_") }
+            ?: if (cleanEmail.isNotBlank()) {
+                prefs.getString("cached_refresh_$cleanEmail", null)?.takeIf { it.isNotBlank() && !it.startsWith("bio_session_") }
+            } else {
+                null
+            }
+
         if (!refresh.isNullOrBlank()) {
-            val refreshed = SupabaseClient.refreshAccessToken(refresh).getOrNull()
+            val status = SupabaseClient.refreshAccessTokenWithStatus(refresh)
+            val refreshed = status.session
             if (refreshed != null && refreshed.accessToken.isNotBlank()) {
+                val rotatedRefresh = refreshed.refreshToken?.takeIf { it.isNotBlank() && !it.startsWith("bio_session_") } ?: refresh
                 val updated = _userProfile.value.copy(
                     accessToken = refreshed.accessToken,
-                    refreshToken = refreshed.refreshToken ?: refresh,
-                    id = if (refreshed.userId.isNotBlank()) refreshed.userId else profile.id
+                    refreshToken = rotatedRefresh,
+                    id = if (refreshed.userId.isNotBlank()) refreshed.userId else _userProfile.value.id
                 )
                 _userProfile.value = updated
                 saveProfileToPrefs(updated)
-                return refreshed.accessToken
+                if (cleanEmail.isNotBlank() && BiometricAuthManager.isBiometricVerifiedForAccount(context, cleanEmail)) {
+                    BiometricAuthManager.updateStoredRefreshToken(context, cleanEmail, rotatedRefresh)
+                }
+                return@withLock refreshed.accessToken
+            } else if (status.isPermanentInvalidGrant) {
+                Log.w("JustFanRepository", "Stored refresh token was revoked or invalid for $cleanEmail; clearing dead refresh token")
+                val editor = prefs.edit().remove("user_refresh_token")
+                if (cleanEmail.isNotBlank()) {
+                    editor.remove("cached_refresh_$cleanEmail")
+                }
+                editor.apply()
+                val cleared = _userProfile.value.copy(
+                    refreshToken = null,
+                    accessToken = candidateToken?.takeIf { SupabaseClient.isJwtValid(it, leewaySeconds = 5L) }
+                )
+                _userProfile.value = cleared
+                if (cleared.accessToken == null && cleanEmail.isNotBlank()) {
+                    prefs.edit().remove("cached_token_$cleanEmail").remove("user_access_token").apply()
+                }
             }
         }
-        return currentToken
+
+        return@withLock candidateToken?.takeIf { SupabaseClient.isJwtValid(it, leewaySeconds = 5L) }
     }
 
     suspend fun syncData() {
@@ -325,6 +386,10 @@ class JustFanRepository(private val context: Context) {
                                         ?: (System.currentTimeMillis() + 31L * 24 * 60 * 60 * 1000L)
                                     else -> 0L
                                 }
+                                val cachedToken = prefs.getString("cached_token_$cleanEmail", null)
+                                    ?.takeIf { it.isNotBlank() && it != SupabaseClient.apiKey }
+                                val cachedRefresh = prefs.getString("cached_refresh_$cleanEmail", null)
+                                    ?.takeIf { it.isNotBlank() && !it.startsWith("bio_session_") }
                                 val restoredProfile = UserProfile(
                                     id = remoteBinding.userId,
                                     username = if (isRey) "reytherapper12 (Admin)" else remoteBinding.username,
@@ -333,7 +398,9 @@ class JustFanRepository(private val context: Context) {
                                     authMethod = remoteBinding.authMethod,
                                     tier = resolvedTier,
                                     isAdmin = isRey,
-                                    proExpiresAt = resolvedExpires
+                                    proExpiresAt = resolvedExpires,
+                                    accessToken = cachedToken,
+                                    refreshToken = cachedRefresh
                                 )
                                 _userProfile.value = restoredProfile
                                 saveProfileToPrefs(restoredProfile)
@@ -749,11 +816,14 @@ class JustFanRepository(private val context: Context) {
                     if (!OneSignalManager.hasBeenAlertedOnDevice(actId)) {
                         OneSignalManager.markAlertedOnDevice(actId, context)
                         if (!u.email.equals(currentProfile.email, ignoreCase = true)) {
-                            val maskedUser = com.example.justfan.util.UsernameMasker.maskUsername(
-                                u.email.ifBlank { u.username }
+                            val memberLabel = u.email.takeIf { it.isNotBlank() && !it.endsWith("@user.justfan") }
+                                ?: u.username.ifBlank { u.email }
+                            val displayUser = com.example.justfan.util.UsernameMasker.maskUsername(
+                                memberLabel,
+                                isAdminViewer = true
                             )
-                            val title = "🎉 New Member Joined: $maskedUser"
-                            val body = "$maskedUser joined JUSTFAN (${u.tier.uppercase()} tier)."
+                            val title = "🎉 New Member Joined: $displayUser"
+                            val body = "$displayUser joined JUSTFAN (${u.tier.uppercase()} tier)."
                             OneSignalManager.recordInAppEvent(
                                 type = "new_user",
                                 title = title,
@@ -1526,12 +1596,33 @@ class JustFanRepository(private val context: Context) {
         return Result.success(msg)
     }
 
+    private fun isAuthOrRlsError(error: Throwable?): Boolean {
+        val msg = error?.message.orEmpty()
+        return msg.contains("401") ||
+            msg.contains("403") ||
+            msg.contains("JWT", ignoreCase = true) ||
+            msg.contains("expired", ignoreCase = true) ||
+            msg.contains("row-level security", ignoreCase = true) ||
+            msg.contains("42501")
+    }
+
     suspend fun createPost(post: PostEntity): Result<Boolean> {
         if (!isCurrentUserAdmin()) {
             return Result.failure(Exception("Only admin can create posts"))
         }
         val token = ensureValidAccessToken(_userProfile.value)
-        val res = SupabaseClient.insertPost(post, token)
+        var res = SupabaseClient.insertPost(post, token)
+        if (res.isFailure && isAuthOrRlsError(res.exceptionOrNull())) {
+            val refreshed = ensureValidAccessToken(_userProfile.value, forceRefresh = true)
+            if (!refreshed.isNullOrBlank() && refreshed != token) {
+                res = SupabaseClient.insertPost(post, refreshed)
+            }
+            if (res.isFailure && isAuthOrRlsError(res.exceptionOrNull()) && refreshed.isNullOrBlank()) {
+                return Result.failure(
+                    Exception("Supabase Google session expired. Tap Account -> Continue with Google (OAuth) or Email/Password, then publish again.")
+                )
+            }
+        }
         if (res.isSuccess) {
             // Only insert into local Room cache AFTER verifying row exists in Supabase public.posts
             postDao.insertPost(post)
@@ -1546,7 +1637,13 @@ class JustFanRepository(private val context: Context) {
             return Result.failure(Exception("Only admin can edit posts"))
         }
         val token = ensureValidAccessToken(_userProfile.value)
-        val res = SupabaseClient.updatePost(post, token)
+        var res = SupabaseClient.updatePost(post, token)
+        if (res.isFailure && isAuthOrRlsError(res.exceptionOrNull())) {
+            val refreshed = ensureValidAccessToken(_userProfile.value, forceRefresh = true)
+            if (!refreshed.isNullOrBlank() && refreshed != token) {
+                res = SupabaseClient.updatePost(post, refreshed)
+            }
+        }
         if (res.isSuccess) {
             // Only update local Room cache AFTER verifying row update in Supabase public.posts
             postDao.insertPost(post)
@@ -1560,7 +1657,13 @@ class JustFanRepository(private val context: Context) {
             return Result.failure(Exception("Only admin can delete posts"))
         }
         val token = ensureValidAccessToken(_userProfile.value)
-        val res = SupabaseClient.deletePost(postId, token)
+        var res = SupabaseClient.deletePost(postId, token)
+        if (res.isFailure && isAuthOrRlsError(res.exceptionOrNull())) {
+            val refreshed = ensureValidAccessToken(_userProfile.value, forceRefresh = true)
+            if (!refreshed.isNullOrBlank() && refreshed != token) {
+                res = SupabaseClient.deletePost(postId, refreshed)
+            }
+        }
         if (res.isSuccess) {
             postDao.deletePost(postId)
         }
@@ -1584,13 +1687,15 @@ class JustFanRepository(private val context: Context) {
         refreshToken: String? = null,
         userId: String? = null
     ): UserProfile {
-        val jwtInfo = if (!accessToken.isNullOrBlank()) SupabaseClient.extractUserFromJwt(accessToken) else Triple(null, null, null)
+        val cleanAccess = accessToken?.takeIf { it.isNotBlank() && it != SupabaseClient.apiKey }
+        val cleanRefresh = refreshToken?.takeIf { it.isNotBlank() && !it.startsWith("bio_session_") }
+        val jwtInfo = if (!cleanAccess.isNullOrBlank()) SupabaseClient.extractUserFromJwt(cleanAccess) else Triple(null, null, null)
         val cleanEmail = (jwtInfo.second ?: email).trim().lowercase()
         val isRey = cleanEmail == "reytherapper12@gmail.com"
         val resolvedName = (jwtInfo.third ?: name).ifBlank { cleanEmail.substringBefore("@") }
 
-        val cachedToken = accessToken ?: prefs.getString("cached_token_$cleanEmail", null)
-        val cachedRefresh = refreshToken ?: prefs.getString("cached_refresh_$cleanEmail", null)
+        val cachedToken = cleanAccess ?: prefs.getString("cached_token_$cleanEmail", null)?.takeIf { it.isNotBlank() && it != SupabaseClient.apiKey }
+        val cachedRefresh = cleanRefresh ?: prefs.getString("cached_refresh_$cleanEmail", null)?.takeIf { it.isNotBlank() && !it.startsWith("bio_session_") }
         val resolvedUid = jwtInfo.first
             ?: userId
             ?: prefs.getString("cached_uid_$cleanEmail", null)
@@ -1614,6 +1719,9 @@ class JustFanRepository(private val context: Context) {
         _userProfile.value = user
         saveProfileToPrefs(user)
         val alreadyVerified = BiometricAuthManager.isBiometricVerifiedForAccount(context, cleanEmail)
+        if (!cachedRefresh.isNullOrBlank() && alreadyVerified) {
+            BiometricAuthManager.updateStoredRefreshToken(context, cleanEmail, cachedRefresh)
+        }
         _deviceBiometricInfo.value = getDeviceBiometricInfo(context, cleanEmail, alreadyVerified)
         if (!alreadyVerified) {
             _showBiometricPromptAfterLogin.value = true

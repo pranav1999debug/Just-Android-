@@ -27,6 +27,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handleIntent(intent)
     }
 
@@ -43,35 +44,51 @@ class MainActivity : FragmentActivity() {
         val data: Uri? = intent?.data
         if (data != null) {
             if (data.scheme == "justfan" && data.host == "auth-callback") {
-                val fragment = data.fragment ?: data.encodedFragment
-                if (!fragment.isNullOrBlank()) {
-                    try {
-                        val params = fragment.split("&").associate {
-                            val parts = it.split("=", limit = 2)
-                            val k = parts.getOrElse(0) { "" }
-                            val v = parts.getOrElse(1) { "" }
-                            k to Uri.decode(v)
+                try {
+                    val params = LinkedHashMap<String, String>()
+                    val rawQuery = data.encodedQuery
+                    if (!rawQuery.isNullOrBlank()) {
+                        rawQuery.split("&").forEach { pair ->
+                            val parts = pair.split("=", limit = 2)
+                            val k = Uri.decode(parts.getOrElse(0) { "" })
+                            val v = Uri.decode(parts.getOrElse(1) { "" })
+                            if (k.isNotBlank()) params[k] = v
                         }
-                        val accessToken = params["access_token"]
-                        val refreshToken = params["refresh_token"]
-                        if (!accessToken.isNullOrBlank()) {
-                            val (jwtUid, jwtEmail, jwtName) = SupabaseClient.extractUserFromJwt(accessToken)
-                            val resolvedEmail = (jwtEmail ?: params["email"]).orEmpty()
-                            if (resolvedEmail.isNotBlank()) {
-                                val resolvedName = (jwtName ?: params["name"] ?: resolvedEmail.substringBefore("@"))
-                                viewModel.signInWithGoogle(
-                                    email = resolvedEmail,
-                                    name = resolvedName,
-                                    accessToken = accessToken,
-                                    refreshToken = refreshToken,
-                                    userId = jwtUid ?: params["user_id"]
-                                )
-                                Log.i("MainActivity", "OAuth callback signed in $resolvedEmail")
-                            }
-                        }
-                    } catch (e: Exception) {
-                        Log.e("MainActivity", "Error parsing auth-callback URI", e)
                     }
+                    val fragment = data.encodedFragment ?: data.fragment
+                    if (!fragment.isNullOrBlank()) {
+                        fragment.split("&").forEach { pair ->
+                            val parts = pair.split("=", limit = 2)
+                            val k = Uri.decode(parts.getOrElse(0) { "" })
+                            val v = Uri.decode(parts.getOrElse(1) { "" })
+                            if (k.isNotBlank()) params[k] = v
+                        }
+                    }
+
+                    val oauthError = params["error_description"] ?: params["error"]
+                    if (!oauthError.isNullOrBlank()) {
+                        Log.w("MainActivity", "OAuth callback returned error: $oauthError")
+                    }
+
+                    val accessToken = params["access_token"]
+                    val refreshToken = params["refresh_token"]
+                    if (!accessToken.isNullOrBlank()) {
+                        val (jwtUid, jwtEmail, jwtName) = SupabaseClient.extractUserFromJwt(accessToken)
+                        val resolvedEmail = (jwtEmail ?: params["email"]).orEmpty()
+                        if (resolvedEmail.isNotBlank()) {
+                            val resolvedName = (jwtName ?: params["name"] ?: resolvedEmail.substringBefore("@"))
+                            viewModel.signInWithGoogle(
+                                email = resolvedEmail,
+                                name = resolvedName,
+                                accessToken = accessToken,
+                                refreshToken = refreshToken,
+                                userId = jwtUid ?: params["user_id"]
+                            )
+                            Log.i("MainActivity", "OAuth callback signed in $resolvedEmail (refreshToken=${!refreshToken.isNullOrBlank()})")
+                        }
+                    }
+                } catch (e: Exception) {
+                    Log.e("MainActivity", "Error parsing auth-callback URI", e)
                 }
             } else {
                 // Check for post deep link:

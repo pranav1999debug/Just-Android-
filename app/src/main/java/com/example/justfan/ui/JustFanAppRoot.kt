@@ -330,11 +330,13 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
             users.sortedByDescending { it.joinedAt }.take(15).forEach { u ->
                 val actId = "user_${u.id}"
                 if (actId !in byId && !u.email.equals(userProfile.email, ignoreCase = true)) {
-                    val maskedUser = UsernameMasker.maskUsername(u.email.ifBlank { u.username })
+                    val memberLabel = u.email.takeIf { it.isNotBlank() && !it.endsWith("@user.justfan") }
+                        ?: u.username.ifBlank { u.email }
+                    val displayUser = UsernameMasker.maskUsername(memberLabel, isAdminViewer = true)
                     byId[actId] = ActivityEntity(
                         id = actId,
                         type = "new_user",
-                        title = "🎉 Member Joined: $maskedUser",
+                        title = "🎉 Member Joined: $displayUser",
                         body = "Tier: ${u.tier.uppercase()} • Status: ${u.status}",
                         createdAt = u.joinedAt
                     )
@@ -1007,10 +1009,11 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
                     navigateTo(AppScreen.Membership)
                 },
                 onBiometricSignIn = { refreshToken, email, onResult ->
+                    val realRefresh = refreshToken.takeIf { it.isNotBlank() && !it.startsWith("bio_session_") }
                     viewModel.signInWithGoogle(
                         email = email,
                         name = email.substringBefore("@"),
-                        refreshToken = refreshToken
+                        refreshToken = realRefresh
                     )
                     isAppUnlocked = true
                     onResult(true, null)

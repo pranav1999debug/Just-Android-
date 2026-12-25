@@ -233,13 +233,21 @@ object SupabaseClient {
             }
 
             val initialHeader = if (!accessToken.isNullOrBlank()) "Bearer $accessToken" else "Bearer $apiKey"
-            var (code, responseBody) = doPatch(initialHeader)
+            val initialAttempt = doPatch(initialHeader)
+            var code = initialAttempt.first
+            var responseBody = initialAttempt.second
 
             if ((code == 401 || code == 403) && initialHeader != "Bearer $apiKey") {
                 Log.w(TAG, "executePatch: Token rejected ($code: $responseBody), falling back to apiKey")
                 val fallback = doPatch("Bearer $apiKey")
-                code = fallback.first
-                responseBody = fallback.second
+                if (fallback.first in 200..299) {
+                    code = fallback.first
+                    responseBody = fallback.second
+                } else {
+                    return@withContext Result.failure(
+                        Exception("HTTP ${initialAttempt.first}: ${initialAttempt.second} | anon HTTP ${fallback.first}: ${fallback.second}")
+                    )
+                }
             }
 
             if (code in 200..299) {
@@ -274,13 +282,21 @@ object SupabaseClient {
             }
 
             val initialHeader = if (!accessToken.isNullOrBlank()) "Bearer $accessToken" else "Bearer $apiKey"
-            var (code, responseBody) = doPost(initialHeader)
+            val initialAttempt = doPost(initialHeader)
+            var code = initialAttempt.first
+            var responseBody = initialAttempt.second
 
             if ((code == 401 || code == 403) && initialHeader != "Bearer $apiKey") {
                 Log.w(TAG, "executePost: Token rejected ($code: $responseBody), falling back to apiKey")
                 val fallback = doPost("Bearer $apiKey")
-                code = fallback.first
-                responseBody = fallback.second
+                if (fallback.first in 200..299) {
+                    code = fallback.first
+                    responseBody = fallback.second
+                } else {
+                    return@withContext Result.failure(
+                        Exception("HTTP ${initialAttempt.first}: ${initialAttempt.second} | anon HTTP ${fallback.first}: ${fallback.second}")
+                    )
+                }
             }
 
             if (code in 200..299) {
@@ -297,14 +313,40 @@ object SupabaseClient {
     suspend fun executeDelete(endpoint: String, accessToken: String? = null): Result<Boolean> = withContext(Dispatchers.IO) {
         try {
             val fullUrl = if (endpoint.startsWith("http")) endpoint else "$baseUrl/rest/v1/$endpoint"
-            val request = Request.Builder()
-                .url(fullUrl)
-                .delete()
-                .header("apikey", apiKey)
-                .header("Authorization", if (!accessToken.isNullOrBlank()) "Bearer $accessToken" else "Bearer $apiKey")
-                .build()
-            okHttpClient.newCall(request).execute().use { response ->
-                Result.success(response.isSuccessful)
+            fun doDelete(authHeader: String): Pair<Int, String> {
+                val request = Request.Builder()
+                    .url(fullUrl)
+                    .delete()
+                    .header("apikey", apiKey)
+                    .header("Authorization", authHeader)
+                    .build()
+                okHttpClient.newCall(request).execute().use { response ->
+                    return Pair(response.code, response.body?.string().orEmpty())
+                }
+            }
+
+            val initialHeader = if (!accessToken.isNullOrBlank()) "Bearer $accessToken" else "Bearer $apiKey"
+            val initialAttempt = doDelete(initialHeader)
+            var code = initialAttempt.first
+            var responseBody = initialAttempt.second
+
+            if ((code == 401 || code == 403) && initialHeader != "Bearer $apiKey") {
+                Log.w(TAG, "executeDelete: Token rejected ($code: $responseBody), falling back to apiKey")
+                val fallback = doDelete("Bearer $apiKey")
+                if (fallback.first in 200..299) {
+                    code = fallback.first
+                    responseBody = fallback.second
+                } else {
+                    return@withContext Result.failure(
+                        Exception("HTTP ${initialAttempt.first}: ${initialAttempt.second} | anon HTTP ${fallback.first}: ${fallback.second}")
+                    )
+                }
+            }
+
+            if (code in 200..299) {
+                Result.success(true)
+            } else {
+                Result.failure(Exception("HTTP $code: $responseBody"))
             }
         } catch (e: Exception) {
             Log.e(TAG, "executeDelete error on $endpoint", e)
@@ -2958,6 +3000,31 @@ object SupabaseClient {
         return email?.trim().equals("reytherapper12@gmail.com", ignoreCase = true)
     }
 
+    fun getJwtExpiryEpochSeconds(accessToken: String?): Long? {
+        if (accessToken.isNullOrBlank() || accessToken == apiKey) return null
+        return try {
+            val parts = accessToken.split(".")
+            if (parts.size < 3) return null
+            val payloadJson = String(
+                android.util.Base64.decode(
+                    parts[1],
+                    android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING
+                )
+            )
+            val obj = JSONObject(payloadJson)
+            val exp = obj.optLong("exp", 0L)
+            if (exp > 0L) exp else null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun isJwtValid(accessToken: String?, leewaySeconds: Long = 120L): Boolean {
+        val exp = getJwtExpiryEpochSeconds(accessToken) ?: return false
+        val nowSeconds = System.currentTimeMillis() / 1000L
+        return exp > (nowSeconds + leewaySeconds)
+    }
+
     fun extractUserFromJwt(accessToken: String): Triple<String?, String?, String?> {
         return try {
             val parts = accessToken.split(".")
@@ -3079,7 +3146,20 @@ object SupabaseClient {
         }
     }
 
-    suspend fun refreshAccessToken(refreshToken: String): Result<AuthSession> = withContext(Dispatchers.IO) {
+    data class RefreshTokenStatus(
+        val session: AuthSession? = null,
+        val isPermanentInvalidGrant: Boolean = false,
+        val errorMessage: String? = null
+    )
+
+    suspend fun refreshAccessTokenWithStatus(refreshToken: String): RefreshTokenStatus = withContext(Dispatchers.IO) {
+        if (refreshToken.isBlank() || refreshToken.startsWith("bio_session_")) {
+            return@withContext RefreshTokenStatus(
+                session = null,
+                isPermanentInvalidGrant = true,
+                errorMessage = "Missing OAuth refresh token"
+            )
+        }
         try {
             val endpoint = "$baseUrl/auth/v1/token?grant_type=refresh_token"
             val payload = JSONObject().apply {
@@ -3096,17 +3176,48 @@ object SupabaseClient {
                 if (resp.isSuccessful) {
                     val json = JSONObject(body)
                     val token = json.getString("access_token")
-                    val refresh = json.optString("refresh_token", refreshToken)
+                    val refresh = json.optString("refresh_token", "").ifBlank { refreshToken }
                     val userObj = json.optJSONObject("user")
                     val uid = userObj?.optString("id") ?: ""
                     val em = userObj?.optString("email") ?: ""
-                    Result.success(AuthSession(accessToken = token, refreshToken = refresh, userId = uid, email = em, isAdmin = evaluateIsAdmin(em)))
+                    val session = AuthSession(
+                        accessToken = token,
+                        refreshToken = refresh,
+                        userId = uid,
+                        email = em,
+                        isAdmin = evaluateIsAdmin(em)
+                    )
+                    RefreshTokenStatus(session = session)
                 } else {
-                    Result.failure(Exception("REFRESH_FAILED: $body"))
+                    val isPermanent = resp.code == 400 || resp.code == 401 ||
+                        body.contains("invalid_grant", ignoreCase = true) ||
+                        body.contains("Invalid Refresh Token", ignoreCase = true) ||
+                        body.contains("Already Used", ignoreCase = true) ||
+                        body.contains("refresh_token_not_found", ignoreCase = true)
+                    Log.w(TAG, "refreshAccessTokenWithStatus HTTP ${resp.code} (permanent=$isPermanent): $body")
+                    RefreshTokenStatus(
+                        session = null,
+                        isPermanentInvalidGrant = isPermanent,
+                        errorMessage = "REFRESH_FAILED (${resp.code}): $body"
+                    )
                 }
             }
         } catch (e: Exception) {
-            Result.failure(e)
+            Log.w(TAG, "refreshAccessTokenWithStatus network notice: ${e.message}")
+            RefreshTokenStatus(
+                session = null,
+                isPermanentInvalidGrant = false,
+                errorMessage = e.message ?: "Network error refreshing session"
+            )
+        }
+    }
+
+    suspend fun refreshAccessToken(refreshToken: String): Result<AuthSession> {
+        val status = refreshAccessTokenWithStatus(refreshToken)
+        return if (status.session != null) {
+            Result.success(status.session)
+        } else {
+            Result.failure(Exception(status.errorMessage ?: "REFRESH_FAILED"))
         }
     }
 

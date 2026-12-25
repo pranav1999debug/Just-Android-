@@ -183,21 +183,21 @@ fun NotificationsScreen(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "OneSignal FCM Push Token",
+                                        text = "OneSignal Push Channel",
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold
                                     )
                                     Text(
                                         text = when {
                                             fcmReady -> "FCM REGISTERED"
-                                            !pushDiagnostics.fcmConfigPresent -> "NO google-services.json"
+                                            !pushDiagnostics.fcmConfigPresent -> "POLLING FALLBACK (15m)"
                                             else -> "SYNCING TOKEN…"
                                         },
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.ExtraBold,
                                         color = when {
                                             fcmReady -> SuccessGreen
-                                            !pushDiagnostics.fcmConfigPresent -> Color(0xFFEF4444)
+                                            !pushDiagnostics.fcmConfigPresent -> GoldAccent
                                             else -> GoldAccent
                                         }
                                     )
@@ -211,10 +211,10 @@ fun NotificationsScreen(
                                 }
                                 if (!pushDiagnostics.fcmConfigPresent) {
                                     Text(
-                                        text = "Note: Instant OneSignal push when swiped closed requires Firebase google-services.json matching App ID ${OneSignalManager.APP_ID.take(8)}…. Background WorkManager polling handles alerts automatically every 15 minutes in the meantime.",
+                                        text = "Background WorkManager automatically polls for new posts, requests, comments, and replies every 15 minutes even when the app is closed.",
                                         fontSize = 10.sp,
                                         lineHeight = 13.sp,
-                                        color = GoldAccent
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }

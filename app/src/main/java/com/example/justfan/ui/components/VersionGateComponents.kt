@@ -795,15 +795,13 @@ fun UpdateAvailableBanner(
                         TelegramInAppUpdater.cancelDownload()
                         onDismiss()
                     },
-                    modifier = Modifier
-                        .size(32.dp)
-                        .testTag("banner_dismiss_button")
+                    modifier = Modifier.testTag("banner_dismiss_button")
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
                         contentDescription = "Dismiss update banner",
                         tint = Color.White.copy(alpha = 0.7f),
-                        modifier = Modifier.size(16.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }

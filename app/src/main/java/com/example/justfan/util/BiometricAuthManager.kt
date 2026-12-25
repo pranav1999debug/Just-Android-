@@ -155,16 +155,20 @@ object BiometricAuthManager {
         onError: (String) -> Unit
     ) {
         val cleanEmail = email.trim().lowercase()
-        val tokenToStore = refreshToken?.ifBlank { "bio_session_$cleanEmail" } ?: "bio_session_$cleanEmail"
+        val realRefreshToken = refreshToken?.takeIf { it.isNotBlank() && !it.startsWith("bio_session_") }
 
         fun completeEnrollment() {
-            try {
-                val key = getOrCreateSecretKey()
-                val cipher = Cipher.getInstance("AES/CBC/PKCS7Padding")
-                cipher.init(Cipher.ENCRYPT_MODE, key)
-                val encryptedBytes = cipher.doFinal(tokenToStore.toByteArray(Charsets.UTF_8))
-                saveBiometricData(context, cleanEmail, encryptedBytes, cipher.iv)
-            } catch (_: Exception) {
+            if (realRefreshToken != null) {
+                try {
+                    val key = getOrCreateSecretKey()
+                    val cipher = Cipher.getInstance("AES/CBC/PKCS7Padding")
+                    cipher.init(Cipher.ENCRYPT_MODE, key)
+                    val encryptedBytes = cipher.doFinal(realRefreshToken.toByteArray(Charsets.UTF_8))
+                    saveBiometricData(context, cleanEmail, encryptedBytes, cipher.iv)
+                } catch (_: Exception) {
+                    markBiometricVerifiedForAccount(context, cleanEmail, true)
+                }
+            } else {
                 markBiometricVerifiedForAccount(context, cleanEmail, true)
             }
             val info = getDeviceBiometricInfo(context, email = cleanEmail, biometricEnabled = true)

@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -14,9 +15,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.justfan.data.model.UserProfile
@@ -103,59 +107,67 @@ fun TopHeader(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 9.sp,
                     fontWeight = FontWeight.SemiBold,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
             // Right Action Icons (Opera VPN Shield, Admin, Notifications & Account Pill)
             Row(
-                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(0.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 // Built-in Opera-style VPN Shield Pill with live neon glow
                 val vpnColor = if (isVpnEnabled) Color(0xFF00E5FF) else Color.Gray
-                Surface(
-                    color = if (isVpnEnabled) Color(0xFF00E5FF).copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant,
-                    shape = RoundedCornerShape(14.dp),
-                    border = if (!isVpnEnabled) BorderStroke(1.dp, vpnColor.copy(alpha = 0.45f)) else null,
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .then(
-                            if (isVpnEnabled) {
-                                Modifier.animatedNeonBorder(
-                                    cornerRadius = 14.dp,
-                                    borderWidth = 1.3.dp,
-                                    colors = listOf(Color(0xFF00E5FF), Color(0xFF10B981), Color(0xFFA855F7), Color(0xFF00E5FF)),
-                                    durationMs = 3000
-                                )
-                            } else {
-                                Modifier
-                            }
-                        )
-                        .clickable { showVpnDialog = true }
-                        .testTag("header_opera_vpn_button")
+                        .minimumInteractiveComponentSize()
+                        .padding(end = 2.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                    ) {
-                        if (isVpnEnabled) {
-                            PulsingNeonDot(color = Color(0xFF00E5FF), size = 6.dp)
-                            Spacer(modifier = Modifier.width(3.dp))
-                        } else {
-                            Icon(
-                                imageVector = Icons.Default.VpnKey,
-                                contentDescription = "Built-in VPN",
-                                tint = vpnColor,
-                                modifier = Modifier.size(14.dp)
+                    Surface(
+                        color = if (isVpnEnabled) Color(0xFF00E5FF).copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(14.dp),
+                        border = if (!isVpnEnabled) BorderStroke(1.dp, vpnColor.copy(alpha = 0.45f)) else null,
+                        modifier = Modifier
+                            .then(
+                                if (isVpnEnabled) {
+                                    Modifier.animatedNeonBorder(
+                                        cornerRadius = 14.dp,
+                                        borderWidth = 1.3.dp,
+                                        colors = listOf(Color(0xFF00E5FF), Color(0xFF10B981), Color(0xFFA855F7), Color(0xFF00E5FF)),
+                                        durationMs = 3000
+                                    )
+                                } else {
+                                    Modifier
+                                }
                             )
-                            Spacer(modifier = Modifier.width(4.dp))
+                            .clickable { showVpnDialog = true }
+                            .testTag("header_opera_vpn_button")
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                        ) {
+                            if (isVpnEnabled) {
+                                PulsingNeonDot(color = Color(0xFF00E5FF), size = 6.dp)
+                                Spacer(modifier = Modifier.width(3.dp))
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.VpnKey,
+                                    contentDescription = "Built-in VPN",
+                                    tint = vpnColor,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                            }
+                            Text(
+                                text = if (isVpnEnabled) "VPN ${vpnRegion.flagEmoji}" else "VPN OFF",
+                                color = if (isVpnEnabled) vpnColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
                         }
-                        Text(
-                            text = if (isVpnEnabled) "VPN ${vpnRegion.flagEmoji}" else "VPN OFF",
-                            color = if (isVpnEnabled) vpnColor else MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
                     }
                 }
 
@@ -163,7 +175,7 @@ fun TopHeader(
                 if (isRealAdmin) {
                     IconButton(
                         onClick = onAdminClick,
-                        modifier = Modifier.size(36.dp).testTag("header_admin_button")
+                        modifier = Modifier.testTag("header_admin_button")
                     ) {
                         Icon(
                             imageVector = Icons.Default.Shield,
@@ -178,7 +190,7 @@ fun TopHeader(
                 Box(contentAlignment = Alignment.Center) {
                     IconButton(
                         onClick = onNotificationsClick,
-                        modifier = Modifier.size(38.dp).testTag("header_notifications_button")
+                        modifier = Modifier.testTag("header_notifications_button")
                     ) {
                         Icon(
                             imageVector = if (unreadNotificationsCount > 0) {
@@ -207,7 +219,7 @@ fun TopHeader(
                             border = BorderStroke(1.dp, Color.Black.copy(alpha = 0.6f)),
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
-                                .padding(top = 1.dp, end = 1.dp)
+                                .padding(top = 6.dp, end = 6.dp)
                                 .defaultMinSize(minWidth = 17.dp, minHeight = 16.dp)
                                 .testTag("header_notifications_badge")
                         ) {
@@ -230,7 +242,7 @@ fun TopHeader(
                 // 2. Account / Tier Avatar Pill
                 IconButton(
                     onClick = onAuthClick,
-                    modifier = Modifier.size(38.dp).testTag("header_auth_button")
+                    modifier = Modifier.testTag("header_auth_button")
                 ) {
                     Icon(
                         imageVector = Icons.Default.AccountCircle,
@@ -244,38 +256,70 @@ fun TopHeader(
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        // 2nd Line: Full-Width Search Bar to free up header space
-        OutlinedTextField(
-            value = searchQuery,
-            onValueChange = onSearchChange,
-            placeholder = { Text("Search creator, tags, keywords…", fontSize = 13.sp) },
-            leadingIcon = {
+        // 2nd Line: Full-Width Search Bar with unclipped text baseline & 48dp touch height
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 4.dp)
+            ) {
                 Icon(
                     imageVector = Icons.Default.Search,
                     contentDescription = "Search",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp)
                 )
-            },
-            trailingIcon = {
+                Spacer(modifier = Modifier.width(10.dp))
+                Box(
+                    contentAlignment = Alignment.CenterStart,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(vertical = 12.dp)
+                ) {
+                    if (searchQuery.isEmpty()) {
+                        Text(
+                            text = "Search creator, tags, keywords…",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    BasicTextField(
+                        value = searchQuery,
+                        onValueChange = onSearchChange,
+                        singleLine = true,
+                        textStyle = TextStyle(
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 13.sp
+                        ),
+                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("search_text_input")
+                    )
+                }
                 if (searchQuery.isNotEmpty()) {
                     IconButton(onClick = { onSearchChange("") }) {
-                        Icon(imageVector = Icons.Default.Clear, contentDescription = "Clear", modifier = Modifier.size(18.dp))
+                        Icon(
+                            imageVector = Icons.Default.Clear,
+                            contentDescription = "Clear",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
+                } else {
+                    Spacer(modifier = Modifier.width(8.dp))
                 }
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(12.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = MaterialTheme.colorScheme.primary,
-                unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                focusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-            ),
-            modifier = Modifier
-                .testTag("search_text_input")
-                .fillMaxWidth()
-                .height(46.dp)
-        )
+            }
+        }
     }
 }

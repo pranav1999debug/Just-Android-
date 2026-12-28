@@ -28,15 +28,15 @@ import java.net.URL
  * Bump both `AppVersionConfig.APP_VERSION` and `versionCode` together on every release.
  */
 object AppVersionConfig {
-    const val APP_VERSION: Int = 19
-    const val APP_VERSION_NAME: String = "19.0"
+    const val APP_VERSION: Int = 20
+    const val APP_VERSION_NAME: String = "20.0"
     const val HEADER_APP_VERSION: String = "x-app-version"
     const val DEFAULT_UPDATE_URL: String =
         "https://github.com/pranav1999debug/Just-Android-/releases/latest/download/app-debug.apk"
     const val GITHUB_LATEST_RELEASE_API: String =
         "https://api.github.com/repos/pranav1999debug/Just-Android-/releases/latest"
     const val DEFAULT_UPDATE_MESSAGE: String =
-        "JustFan v19.0 is required. Fixes Google login session persistence for uploads, search bar layout, and admin alerts."
+        "JustFan v20.0 is required. Adds a real Android DoH VPN tunnel for ISP-blocked sites and fixes Mega & Bunkr browser video visuals."
 }
 
 data class AppConfig(

@@ -1,10 +1,14 @@
 package com.example.justfan.util
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.net.VpnService
 import android.os.Bundle
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -18,27 +22,24 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Dns
-import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Public
-import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.VpnKey
 import androidx.compose.material.icons.filled.VpnLock
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -46,6 +47,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,9 +65,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONObject
+import java.net.InetAddress
 import java.util.concurrent.TimeUnit
 
 enum class OperaVpnRegion(
@@ -73,42 +82,53 @@ enum class OperaVpnRegion(
     val countryIso: String,
     val acceptLanguage: String
 ) {
-    OPTIMAL("optimal", "Optimal (Auto)", "⚡", "edge-auto.opera-shield.net", "SG", "en-US,en;q=0.9"),
-    AMERICAS("americas", "Americas", "🇺🇸", "us-east.opera-shield.net", "US", "en-US,en;q=0.9"),
-    EUROPE("europe", "Europe", "🇳🇱", "eu-ams.opera-shield.net", "NL", "en-GB,en;q=0.9,nl;q=0.8"),
-    ASIA("asia", "Asia Pacific", "🇸🇬", "ap-sin.opera-shield.net", "SG", "en-SG,en;q=0.9")
+    OPTIMAL("optimal", "Optimal (Auto)", "⚡", "edge-auto.doh-shield.net", "SG", "en-US,en;q=0.9"),
+    AMERICAS("americas", "Americas", "🇺🇸", "us-east.doh-shield.net", "US", "en-US,en;q=0.9"),
+    EUROPE("europe", "Europe", "🇳🇱", "eu-ams.doh-shield.net", "NL", "en-GB,en;q=0.9,nl;q=0.8"),
+    ASIA("asia", "Asia Pacific", "🇸🇬", "ap-sin.doh-shield.net", "SG", "en-SG,en;q=0.9")
 }
 
 enum class DohProviderConfig(
     val id: String,
     val label: String,
     val endpointUrl: String,
+    val wireEndpointUrl: String,
     val bootstrapIps: List<String>
 ) {
     CLOUDFLARE(
         id = "cloudflare",
         label = "Cloudflare 1.1.1.1 (DoH)",
         endpointUrl = "https://cloudflare-dns.com/dns-query",
+        wireEndpointUrl = "https://cloudflare-dns.com/dns-query",
         bootstrapIps = listOf("1.1.1.1", "1.0.0.1")
     ),
     GOOGLE(
         id = "google",
         label = "Google 8.8.8.8 (DoH)",
         endpointUrl = "https://dns.google/resolve",
+        wireEndpointUrl = "https://dns.google/dns-query",
         bootstrapIps = listOf("8.8.8.8", "8.8.4.4")
     ),
     QUAD9(
         id = "quad9",
         label = "Quad9 9.9.9.9 (DoH)",
         endpointUrl = "https://dns.quad9.net:5053/dns-query",
+        wireEndpointUrl = "https://dns.quad9.net/dns-query",
         bootstrapIps = listOf("9.9.9.9", "149.112.112.112")
     )
 }
 
+enum class VpnTunnelStatus {
+    DISCONNECTED,
+    CONNECTING,
+    CONNECTED,
+    ERROR
+}
+
 /**
  * Provides:
- * 1. Opera-Style Built-In VPN / Privacy Shield (Encrypted DNS-over-HTTPS + virtual region routing +
- *    Cloudflare/ISP bypass headers).
+ * 1. Real system-level Android VpnService encrypted DNS-over-HTTPS (DoH) tunnel via [JustFanVpnService]
+ *    so ISP DNS-blocked sites (Mega, Bunkr, mirrors) resolve across WebView, Chrome, and ExoPlayer.
  * 2. Chrome Browser Extension Bridge (Android Custom Tabs session binding) so Cloudflare-protected
  *    web pages render inside the user's real Chrome engine with authentic TLS fingerprints and
  *    Turnstile clearance.
@@ -120,15 +140,23 @@ object OperaVpnAndChromeBridge {
     private const val KEY_DOH_PROVIDER = "opera_doh_provider"
     private const val KEY_AUTO_CHROME_CLOUDFLARE = "auto_chrome_cloudflare_ext"
 
-    // Custom Tabs intent constants (standard AndroidX Browser CustomTabs protocol)
     private const val EXTRA_CUSTOM_TABS_SESSION = "android.support.customtabs.extra.SESSION"
     private const val EXTRA_CUSTOM_TABS_TOOLBAR_COLOR = "android.support.customtabs.extra.TOOLBAR_COLOR"
     private const val EXTRA_CUSTOM_TABS_TITLE_VISIBILITY = "android.support.customtabs.extra.TITLE_VISIBILITY"
     private const val EXTRA_CUSTOM_TABS_SHARE_MENU_ITEM = "android.support.customtabs.extra.SHARE_MENU_ITEM"
     private const val EXTRA_CUSTOM_TABS_ENABLE_URLBAR_HIDING = "android.support.customtabs.extra.ENABLE_URLBAR_HIDING"
 
-    private val _isVpnEnabled = MutableStateFlow(true)
+    private val _isVpnEnabled = MutableStateFlow(false)
     val isVpnEnabled: StateFlow<Boolean> = _isVpnEnabled.asStateFlow()
+
+    private val _tunnelStatus = MutableStateFlow(VpnTunnelStatus.DISCONNECTED)
+    val tunnelStatus: StateFlow<VpnTunnelStatus> = _tunnelStatus.asStateFlow()
+
+    private val _lastError = MutableStateFlow<String?>(null)
+    val lastError: StateFlow<String?> = _lastError.asStateFlow()
+
+    private val _lastResolvedInfo = MutableStateFlow<String?>(null)
+    val lastResolvedInfo: StateFlow<String?> = _lastResolvedInfo.asStateFlow()
 
     private val _selectedRegion = MutableStateFlow(OperaVpnRegion.OPTIMAL)
     val selectedRegion: StateFlow<OperaVpnRegion> = _selectedRegion.asStateFlow()
@@ -139,68 +167,164 @@ object OperaVpnAndChromeBridge {
     private val _autoChromeExtensionForCloudflare = MutableStateFlow(true)
     val autoChromeExtensionForCloudflare: StateFlow<Boolean> = _autoChromeExtensionForCloudflare.asStateFlow()
 
-    private val _protectedRequestsCount = MutableStateFlow(14)
+    private val _protectedRequestsCount = MutableStateFlow(0)
     val protectedRequestsCount: StateFlow<Int> = _protectedRequestsCount.asStateFlow()
 
     private var initialized = false
 
     fun init(context: Context) {
         if (initialized) return
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        _isVpnEnabled.value = prefs.getBoolean(KEY_VPN_ENABLED, true)
+        val appContext = context.applicationContext
+        val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val regionId = prefs.getString(KEY_VPN_REGION, OperaVpnRegion.OPTIMAL.id)
         _selectedRegion.value = OperaVpnRegion.entries.find { it.id == regionId } ?: OperaVpnRegion.OPTIMAL
         val dohId = prefs.getString(KEY_DOH_PROVIDER, DohProviderConfig.CLOUDFLARE.id)
         _selectedDohProvider.value = DohProviderConfig.entries.find { it.id == dohId } ?: DohProviderConfig.CLOUDFLARE
         _autoChromeExtensionForCloudflare.value = prefs.getBoolean(KEY_AUTO_CHROME_CLOUDFLARE, true)
+        val savedEnabled = prefs.getBoolean(KEY_VPN_ENABLED, false)
         initialized = true
+
+        if (savedEnabled) {
+            if (VpnService.prepare(appContext) == null) {
+                _isVpnEnabled.value = true
+                if (_tunnelStatus.value == VpnTunnelStatus.DISCONNECTED) {
+                    JustFanVpnService.start(appContext)
+                }
+            } else {
+                // Permission not granted yet; never report connected falsely
+                _isVpnEnabled.value = false
+                _tunnelStatus.value = VpnTunnelStatus.DISCONNECTED
+                prefs.edit().putBoolean(KEY_VPN_ENABLED, false).apply()
+            }
+        } else {
+            _isVpnEnabled.value = false
+        }
+    }
+
+    fun prepareVpnIntent(context: Context): Intent? = runCatching {
+        VpnService.prepare(context)
+    }.getOrNull()
+
+    fun enableVpnAfterConsent(context: Context) {
+        init(context)
+        val appContext = context.applicationContext
+        _lastError.value = null
+        _isVpnEnabled.value = true
+        _tunnelStatus.value = VpnTunnelStatus.CONNECTING
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_VPN_ENABLED, true)
+            .apply()
+        JustFanVpnService.start(appContext)
+    }
+
+    fun disableVpn(context: Context) {
+        init(context)
+        val appContext = context.applicationContext
+        _lastError.value = null
+        _isVpnEnabled.value = false
+        _tunnelStatus.value = VpnTunnelStatus.DISCONNECTED
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_VPN_ENABLED, false)
+            .apply()
+        JustFanVpnService.stop(appContext)
     }
 
     fun setVpnEnabled(context: Context, enabled: Boolean) {
-        init(context)
-        _isVpnEnabled.value = enabled
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (enabled) {
+            if (prepareVpnIntent(context) == null) {
+                enableVpnAfterConsent(context)
+            } else {
+                _isVpnEnabled.value = false
+                _tunnelStatus.value = VpnTunnelStatus.ERROR
+                _lastError.value = "System VPN permission required."
+            }
+        } else {
+            disableVpn(context)
+        }
+    }
+
+    internal fun onTunnelConnecting() {
+        _lastError.value = null
+        _tunnelStatus.value = VpnTunnelStatus.CONNECTING
+    }
+
+    internal fun onTunnelConnected(context: Context) {
+        _lastError.value = null
+        _isVpnEnabled.value = true
+        _tunnelStatus.value = VpnTunnelStatus.CONNECTED
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putBoolean(KEY_VPN_ENABLED, enabled)
+            .putBoolean(KEY_VPN_ENABLED, true)
+            .apply()
+    }
+
+    internal fun onTunnelStopped(context: Context, userDisabled: Boolean) {
+        _tunnelStatus.value = VpnTunnelStatus.DISCONNECTED
+        if (userDisabled) {
+            _isVpnEnabled.value = false
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_VPN_ENABLED, false)
+                .apply()
+        }
+    }
+
+    internal fun onTunnelError(context: Context, message: String) {
+        _isVpnEnabled.value = false
+        _tunnelStatus.value = VpnTunnelStatus.ERROR
+        _lastError.value = message
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_VPN_ENABLED, false)
             .apply()
     }
 
     fun setVpnRegion(context: Context, region: OperaVpnRegion) {
         init(context)
         _selectedRegion.value = region
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_VPN_REGION, region.id)
             .apply()
+        if (_tunnelStatus.value == VpnTunnelStatus.CONNECTED) {
+            JustFanVpnService.reloadConfig(context.applicationContext)
+        }
     }
 
     fun setDohProvider(context: Context, provider: DohProviderConfig) {
         init(context)
         _selectedDohProvider.value = provider
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putString(KEY_DOH_PROVIDER, provider.id)
             .apply()
+        if (_tunnelStatus.value == VpnTunnelStatus.CONNECTED) {
+            JustFanVpnService.reloadConfig(context.applicationContext)
+        }
     }
 
     fun setAutoChromeExtensionForCloudflare(context: Context, enabled: Boolean) {
         init(context)
         _autoChromeExtensionForCloudflare.value = enabled
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_AUTO_CHROME_CLOUDFLARE, enabled)
             .apply()
     }
 
     fun recordProtectedNavigation() {
-        if (_isVpnEnabled.value) {
+        if (_tunnelStatus.value == VpnTunnelStatus.CONNECTED) {
             _protectedRequestsCount.value += 1
         }
     }
 
-    /**
-     * Builds Opera-style VPN privacy & regional headers for WebView and HTTP requests.
-     */
+    internal fun recordTunDnsResolution(hostname: String, latencyMs: Long) {
+        _protectedRequestsCount.value += 1
+        _lastResolvedInfo.value = "$hostname (${latencyMs}ms)"
+    }
+
     fun buildVpnRequestHeaders(): Map<String, String> {
         if (!_isVpnEnabled.value) return emptyMap()
         val region = _selectedRegion.value
@@ -215,22 +339,52 @@ object OperaVpnAndChromeBridge {
         )
     }
 
-    /**
-     * Desktop/Chrome mobile user agent that aligns with modern Chromium to minimize basic bot blocks.
-     */
     fun getChromeCompatibleUserAgent(): String {
         return "Mozilla/5.0 (Linux; Android 14; Pixel 8 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.6613.127 Mobile Safari/537.36"
     }
 
     /**
-     * Resolves a hostname over encrypted DNS-over-HTTPS when Opera VPN Shield is enabled.
+     * Resolves a hostname over encrypted JSON DNS-over-HTTPS using bootstrap IPs so ISP DNS is bypassed.
      */
     suspend fun preResolveHostViaDoh(url: String): Boolean = withContext(Dispatchers.IO) {
-        if (!_isVpnEnabled.value) return@withContext false
-        runCatching {
-            val host = Uri.parse(url).host ?: return@withContext false
+        if (_tunnelStatus.value != VpnTunnelStatus.CONNECTED && !_isVpnEnabled.value) return@withContext false
+        val host = runCatching { Uri.parse(url).host }.getOrNull()?.takeIf { it.isNotBlank() } ?: return@withContext false
+        resolveHostOverBootstrapDoh(host) != null
+    }
+
+    suspend fun runDiagnosticCheck(hosts: List<String> = listOf("mega.nz", "bunkr.cr")): String =
+        withContext(Dispatchers.IO) {
             val provider = _selectedDohProvider.value
+            val started = System.currentTimeMillis()
+            val results = hosts.mapNotNull { host ->
+                val ip = resolveHostOverBootstrapDoh(host)
+                if (ip != null) "$host -> $ip" else null
+            }
+            val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
+            if (results.isNotEmpty()) {
+                val summary = "DoH OK via ${provider.label.substringBefore(" ")} (${elapsed}ms): ${results.joinToString(", ")}"
+                _lastResolvedInfo.value = summary
+                summary
+            } else {
+                "DoH check failed via ${provider.label.substringBefore(" ")}. Check internet or try another DoH provider."
+            }
+        }
+
+    private fun resolveHostOverBootstrapDoh(host: String): String? {
+        return runCatching {
+            val provider = _selectedDohProvider.value
+            val bootstrapDns = object : Dns {
+                override fun lookup(hostname: String): List<InetAddress> {
+                    val matched = DohProviderConfig.entries.find {
+                        it.endpointUrl.contains(hostname, ignoreCase = true)
+                    } ?: provider
+                    return matched.bootstrapIps.mapNotNull { ip ->
+                        runCatching { InetAddress.getByName(ip) }.getOrNull()
+                    }.ifEmpty { Dns.SYSTEM.lookup(hostname) }
+                }
+            }
             val client = OkHttpClient.Builder()
+                .dns(bootstrapDns)
                 .connectTimeout(5, TimeUnit.SECONDS)
                 .readTimeout(5, TimeUnit.SECONDS)
                 .build()
@@ -240,19 +394,26 @@ object OperaVpnAndChromeBridge {
                 .get()
                 .build()
             client.newCall(req).execute().use { response ->
-                if (response.isSuccessful) {
-                    recordProtectedNavigation()
-                    true
-                } else {
-                    false
+                if (!response.isSuccessful) return@use null
+                val body = response.body?.string().orEmpty()
+                val json = JSONObject(body)
+                val answers = json.optJSONArray("Answer") ?: return@use null
+                var resolvedIp: String? = null
+                for (i in 0 until answers.length()) {
+                    val ans = answers.optJSONObject(i) ?: continue
+                    if (ans.optInt("type") == 1) {
+                        resolvedIp = ans.optString("data").takeIf { it.isNotBlank() }
+                        if (resolvedIp != null) break
+                    }
                 }
+                if (resolvedIp != null) {
+                    recordProtectedNavigation()
+                }
+                resolvedIp
             }
-        }.getOrDefault(false)
+        }.getOrNull()
     }
 
-    /**
-     * Detects whether a page title or URL is hitting a Cloudflare Turnstile / JS challenge wall.
-     */
     fun isCloudflareChallengeDetected(url: String?, pageTitle: String?): Boolean {
         val cleanTitle = pageTitle?.trim()?.lowercase().orEmpty()
         val cleanUrl = url?.trim()?.lowercase().orEmpty()
@@ -267,7 +428,6 @@ object OperaVpnAndChromeBridge {
                 cleanUrl.contains("challenges.cloudflare.com")
     }
 
-    /** Returns true for teraboxlinks.com and any of its subdomains. */
     fun isChromeRequiredUrl(url: String?): Boolean {
         val host = runCatching { Uri.parse(url?.trim().orEmpty()).host?.lowercase() }
             .getOrNull()
@@ -275,10 +435,6 @@ object OperaVpnAndChromeBridge {
         return host == "teraboxlinks.com" || host.endsWith(".teraboxlinks.com")
     }
 
-    /**
-     * Renders the URL as an in-app extension of the Chrome Browser using Android Custom Tabs.
-     * Shares Chrome's real TLS stack, HTTP/3 engine, cookies, and Cloudflare Turnstile clearance.
-     */
     fun openInChromeExtensionTab(context: Context, url: String) {
         val cleanUrl = url.trim().let {
             if (it.startsWith("http://", true) || it.startsWith("https://", true)) it else "https://$it"
@@ -322,7 +478,6 @@ object OperaVpnAndChromeBridge {
         runCatching {
             context.startActivity(intent)
         }.onFailure {
-            // Fallback to unbound Custom Tab / system browser if specific package launch failed
             runCatching {
                 val fallbackIntent = Intent(Intent.ACTION_VIEW, uri).apply {
                     putExtras(customTabsBundle)
@@ -344,13 +499,53 @@ fun OperaVpnControlDialog(
     currentBrowserUrl: String? = null
 ) {
     val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val isEnabled by OperaVpnAndChromeBridge.isVpnEnabled.collectAsState()
+    val tunnelStatus by OperaVpnAndChromeBridge.tunnelStatus.collectAsState()
+    val lastError by OperaVpnAndChromeBridge.lastError.collectAsState()
+    val lastResolvedInfo by OperaVpnAndChromeBridge.lastResolvedInfo.collectAsState()
     val selectedRegion by OperaVpnAndChromeBridge.selectedRegion.collectAsState()
     val selectedDoh by OperaVpnAndChromeBridge.selectedDohProvider.collectAsState()
     val autoChromeCf by OperaVpnAndChromeBridge.autoChromeExtensionForCloudflare.collectAsState()
     val protectedCount by OperaVpnAndChromeBridge.protectedRequestsCount.collectAsState()
 
-    val vpnAccent = if (isEnabled) Color(0xFF00E5FF) else Color.Gray
+    var isTestingDns by remember { mutableStateOf(false) }
+    var diagnosticResult by remember { mutableStateOf<String?>(null) }
+
+    val vpnPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            OperaVpnAndChromeBridge.enableVpnAfterConsent(context)
+        } else {
+            OperaVpnAndChromeBridge.onTunnelError(
+                context,
+                "Android VPN permission was cancelled. Allow VPN access to unblock ISP-restricted hosts."
+            )
+        }
+    }
+
+    fun requestVpnToggle(enable: Boolean) {
+        if (!enable) {
+            OperaVpnAndChromeBridge.disableVpn(context)
+        } else {
+            val prepareIntent = OperaVpnAndChromeBridge.prepareVpnIntent(context)
+            if (prepareIntent == null) {
+                OperaVpnAndChromeBridge.enableVpnAfterConsent(context)
+            } else {
+                vpnPermissionLauncher.launch(prepareIntent)
+            }
+        }
+    }
+
+    val isConnected = tunnelStatus == VpnTunnelStatus.CONNECTED
+    val isConnecting = tunnelStatus == VpnTunnelStatus.CONNECTING
+    val vpnAccent = when (tunnelStatus) {
+        VpnTunnelStatus.CONNECTED -> Color(0xFF00E5FF)
+        VpnTunnelStatus.CONNECTING -> Color(0xFFF59E0B)
+        VpnTunnelStatus.ERROR -> Color(0xFFEF4444)
+        VpnTunnelStatus.DISCONNECTED -> Color.Gray
+    }
 
     Dialog(onDismissRequest = onDismiss) {
         Card(
@@ -364,8 +559,9 @@ fun OperaVpnControlDialog(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 // Header Row
                 Row(
@@ -373,7 +569,10 @@ fun OperaVpnControlDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f)
+                    ) {
                         Box(
                             modifier = Modifier
                                 .size(38.dp)
@@ -382,8 +581,8 @@ fun OperaVpnControlDialog(
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = if (isEnabled) Icons.Default.VpnLock else Icons.Default.VpnKey,
-                                contentDescription = "Opera VPN Shield",
+                                imageVector = if (isConnected) Icons.Default.VpnLock else Icons.Default.VpnKey,
+                                contentDescription = "Built-In Android VPN",
                                 tint = vpnAccent,
                                 modifier = Modifier.size(20.dp)
                             )
@@ -392,19 +591,34 @@ fun OperaVpnControlDialog(
                         Column {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
-                                    text = "Opera-Style Built-In VPN",
+                                    text = "Android Encrypted VPN",
                                     color = Color.White,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.ExtraBold
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Surface(
-                                    color = if (isEnabled) Color(0xFF10B981).copy(alpha = 0.22f) else Color.DarkGray,
+                                    color = when (tunnelStatus) {
+                                        VpnTunnelStatus.CONNECTED -> Color(0xFF10B981).copy(alpha = 0.22f)
+                                        VpnTunnelStatus.CONNECTING -> Color(0xFFF59E0B).copy(alpha = 0.22f)
+                                        VpnTunnelStatus.ERROR -> Color(0xFFEF4444).copy(alpha = 0.22f)
+                                        VpnTunnelStatus.DISCONNECTED -> Color.DarkGray
+                                    },
                                     shape = RoundedCornerShape(6.dp)
                                 ) {
                                     Text(
-                                        text = if (isEnabled) "CONNECTED" else "OFF",
-                                        color = if (isEnabled) Color(0xFF10B981) else Color.LightGray,
+                                        text = when (tunnelStatus) {
+                                            VpnTunnelStatus.CONNECTED -> "TUN ACTIVE"
+                                            VpnTunnelStatus.CONNECTING -> "STARTING"
+                                            VpnTunnelStatus.ERROR -> "ERROR"
+                                            VpnTunnelStatus.DISCONNECTED -> "OFF"
+                                        },
+                                        color = when (tunnelStatus) {
+                                            VpnTunnelStatus.CONNECTED -> Color(0xFF10B981)
+                                            VpnTunnelStatus.CONNECTING -> Color(0xFFFBBF24)
+                                            VpnTunnelStatus.ERROR -> Color(0xFFF87171)
+                                            VpnTunnelStatus.DISCONNECTED -> Color.LightGray
+                                        },
                                         fontSize = 9.sp,
                                         fontWeight = FontWeight.Black,
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -412,10 +626,10 @@ fun OperaVpnControlDialog(
                                 }
                             }
                             Text(
-                                text = if (isEnabled) {
-                                    "Encrypted DoH Tunnel • ${selectedRegion.flagEmoji} ${selectedRegion.edgeNode}"
+                                text = if (isConnected) {
+                                    "System DoH Tunnel • ${selectedDoh.label.substringBefore(" ")}"
                                 } else {
-                                    "Standard direct connection"
+                                    "Tap switch below to start Android VPN tunnel"
                                 },
                                 color = Color.LightGray,
                                 fontSize = 11.sp
@@ -423,8 +637,30 @@ fun OperaVpnControlDialog(
                         }
                     }
 
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
-                        Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.LightGray)
+                    IconButton(onClick = onDismiss) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close",
+                            tint = Color.LightGray,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+
+                // Error notice if permission denied or start failed
+                if (!lastError.isNullOrBlank()) {
+                    Surface(
+                        color = Color(0xFFEF4444).copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, Color(0xFFEF4444).copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = lastError.orEmpty(),
+                            color = Color(0xFFFCA5A5),
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(10.dp)
+                        )
                     }
                 }
 
@@ -443,20 +679,25 @@ fun OperaVpnControlDialog(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Built-In VPN & Privacy Shield",
+                                text = "System DoH VPN Tunnel",
                                 color = Color.White,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 13.sp
                             )
                             Text(
-                                text = "$protectedCount requests routed via encrypted DNS & privacy tunnel",
-                                color = Color.White.copy(alpha = 0.65f),
+                                text = if (isConnected) {
+                                    "$protectedCount DNS queries tunneled${lastResolvedInfo?.let { " • $it" }.orEmpty()}"
+                                } else {
+                                    "Routes WebView, Chrome & player DNS over encrypted HTTPS"
+                                },
+                                color = Color.White.copy(alpha = 0.68f),
                                 fontSize = 11.sp
                             )
                         }
+                        Spacer(modifier = Modifier.width(8.dp))
                         Switch(
-                            checked = isEnabled,
-                            onCheckedChange = { OperaVpnAndChromeBridge.setVpnEnabled(context, it) },
+                            checked = isEnabled || isConnected || isConnecting,
+                            onCheckedChange = { wantEnable -> requestVpnToggle(wantEnable) },
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = Color.Black,
                                 checkedTrackColor = Color(0xFF00E5FF)
@@ -466,7 +707,60 @@ fun OperaVpnControlDialog(
                     }
                 }
 
-                // Virtual Location Selector
+                // Diagnostic Test Unblock Action
+                OutlinedButton(
+                    onClick = {
+                        if (!isTestingDns) {
+                            isTestingDns = true
+                            coroutineScope.launch {
+                                diagnosticResult = OperaVpnAndChromeBridge.runDiagnosticCheck()
+                                isTestingDns = false
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, vpnAccent.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("vpn_test_unblock_button")
+                ) {
+                    if (isTestingDns) {
+                        CircularProgressIndicator(
+                            color = vpnAccent,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Testing Encrypted DoH Resolution...", color = Color.White, fontSize = 12.sp)
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.Speed,
+                            contentDescription = null,
+                            tint = vpnAccent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Test Unblock (Mega / Bunkr DoH)", color = Color.White, fontSize = 12.sp)
+                    }
+                }
+
+                if (!diagnosticResult.isNullOrBlank()) {
+                    Surface(
+                        color = Color(0xFF0F172A),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, Color(0xFF10B981).copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = diagnosticResult.orEmpty(),
+                            color = Color(0xFF6EE7B7),
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(10.dp)
+                        )
+                    }
+                }
+
+                // Virtual Location Header Profile
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
@@ -477,7 +771,7 @@ fun OperaVpnControlDialog(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "Virtual Location Region",
+                            text = "Browser Header Region Profile",
                             color = Color.White,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
@@ -533,7 +827,7 @@ fun OperaVpnControlDialog(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "Encrypted DNS-over-HTTPS (ISP Bypass)",
+                            text = "Encrypted DNS-over-HTTPS Resolver",
                             color = Color.White,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
@@ -571,7 +865,7 @@ fun OperaVpnControlDialog(
                                             fontWeight = FontWeight.SemiBold
                                         )
                                         Text(
-                                            text = provider.endpointUrl,
+                                            text = "${provider.wireEndpointUrl} (${provider.bootstrapIps.first()})",
                                             color = Color.LightGray,
                                             fontSize = 10.sp
                                         )

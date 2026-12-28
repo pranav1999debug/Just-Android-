@@ -10,6 +10,7 @@ import android.net.Uri
 import android.net.http.SslError
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.DownloadListener
 import android.webkit.RenderProcessGoneDetail
@@ -22,6 +23,8 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -86,6 +89,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.justfan.util.OperaVpnAndChromeBridge
 import com.example.justfan.util.OperaVpnControlDialog
+import com.example.justfan.util.VpnTunnelStatus
 import java.io.ByteArrayInputStream
 
 private val BLOCKED_THIRD_PARTY_TRACKER_DOMAINS = listOf(
@@ -134,11 +138,15 @@ fun InAppBrowserDialog(
     var lastAutoLaunchedUrl by remember { mutableStateOf<String?>(null) }
     var showVpnDialog by remember { mutableStateOf(false) }
     var useChromeExtensionFallbackCard by remember { mutableStateOf(false) }
+    var customVideoView by remember { mutableStateOf<View?>(null) }
+    var customVideoCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
     var fallbackReasonText by remember {
         mutableStateOf("Cloudflare or strict TLS protection was detected. Handing off automatically to Chrome Extension Tab.")
     }
 
-    val isVpnEnabled by OperaVpnAndChromeBridge.isVpnEnabled.collectAsState()
+    val tunnelStatus by OperaVpnAndChromeBridge.tunnelStatus.collectAsState()
+    val isVpnConnected = tunnelStatus == VpnTunnelStatus.CONNECTED
+    val isVpnConnecting = tunnelStatus == VpnTunnelStatus.CONNECTING
     val vpnRegion by OperaVpnAndChromeBridge.selectedRegion.collectAsState()
 
     fun autoNavigateToChromeExtension(targetUrl: String?, reason: String) {
@@ -162,9 +170,9 @@ fun InAppBrowserDialog(
         }
     }
 
-    // Pre-resolve host over encrypted DNS-over-HTTPS when Opera VPN Shield is active
-    LaunchedEffect(currentUrl, isVpnEnabled) {
-        if (isVpnEnabled) {
+    // Pre-resolve host over encrypted DNS-over-HTTPS when VPN is enabled
+    LaunchedEffect(currentUrl, isVpnConnected) {
+        if (isVpnConnected) {
             OperaVpnAndChromeBridge.preResolveHostViaDoh(currentUrl)
         }
     }
@@ -184,7 +192,22 @@ fun InAppBrowserDialog(
             dismissOnClickOutside = false
         )
     ) {
+        // Ensure the Dialog window itself is hardware-accelerated so WebView <video> surfaces composite visibly.
+        val dialogParentView = LocalView.current
+        DisposableEffect(dialogParentView) {
+            val dialogWindow = (dialogParentView.parent as? DialogWindowProvider)?.window
+            dialogWindow?.addFlags(WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED)
+            onDispose {}
+        }
+
         BackHandler(enabled = true) {
+            val activeCustomCallback = customVideoCallback
+            if (customVideoView != null) {
+                runCatching { activeCustomCallback?.onCustomViewHidden() }
+                customVideoView = null
+                customVideoCallback = null
+                return@BackHandler
+            }
             val wv = webViewRef
             if (!useChromeExtensionFallbackCard && wv != null && wv.canGoBack()) {
                 wv.goBack()
@@ -195,6 +218,9 @@ fun InAppBrowserDialog(
 
         DisposableEffect(Unit) {
             onDispose {
+                runCatching { customVideoCallback?.onCustomViewHidden() }
+                customVideoView = null
+                customVideoCallback = null
                 val wv = webViewRef
                 webViewRef = null
                 runCatching {
@@ -277,15 +303,14 @@ fun InAppBrowserDialog(
                                 }
                             }
 
-                            // Navigation & Utility Actions
+                            // Navigation & Utility Actions (48dp minimum touch targets)
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 IconButton(
                                     onClick = {
                                         val wv = webViewRef
                                         if (wv?.canGoBack() == true) wv.goBack()
                                     },
-                                    enabled = canGoBack && !useChromeExtensionFallbackCard,
-                                    modifier = Modifier.size(34.dp)
+                                    enabled = canGoBack && !useChromeExtensionFallbackCard
                                 ) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -300,8 +325,7 @@ fun InAppBrowserDialog(
                                         val wv = webViewRef
                                         if (wv?.canGoForward() == true) wv.goForward()
                                     },
-                                    enabled = canGoForward && !useChromeExtensionFallbackCard,
-                                    modifier = Modifier.size(34.dp)
+                                    enabled = canGoForward && !useChromeExtensionFallbackCard
                                 ) {
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Filled.ArrowForward,
@@ -319,8 +343,7 @@ fun InAppBrowserDialog(
                                         } else {
                                             webViewRef?.reload()
                                         }
-                                    },
-                                    modifier = Modifier.size(34.dp)
+                                    }
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Refresh,
@@ -332,11 +355,24 @@ fun InAppBrowserDialog(
 
                                 IconButton(
                                     onClick = {
+                                        OperaVpnAndChromeBridge.openInChromeExtensionTab(context, currentUrl)
+                                    },
+                                    modifier = Modifier.testTag("in_app_browser_open_chrome_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.OpenInBrowser,
+                                        contentDescription = "Open in Chrome",
+                                        tint = Color(0xFF38BDF8),
+                                        modifier = Modifier.size(19.dp)
+                                    )
+                                }
+
+                                IconButton(
+                                    onClick = {
                                         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                                         clipboard?.setPrimaryClip(ClipData.newPlainText("URL", currentUrl))
                                         Toast.makeText(context, "Link copied to clipboard", Toast.LENGTH_SHORT).show()
-                                    },
-                                    modifier = Modifier.size(34.dp)
+                                    }
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.ContentCopy,
@@ -348,7 +384,7 @@ fun InAppBrowserDialog(
                             }
                         }
 
-                        // Second Row: Opera-Style Built-In VPN Shield Pill Only (Cloudflare auto-routes to Chrome Extension Tab)
+                        // Second Row: Android Encrypted DoH VPN Shield Pill
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -356,15 +392,20 @@ fun InAppBrowserDialog(
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            val vpnAccent = if (isVpnEnabled) Color(0xFF00E5FF) else Color.Gray
+                            val vpnAccent = when (tunnelStatus) {
+                                VpnTunnelStatus.CONNECTED -> Color(0xFF00E5FF)
+                                VpnTunnelStatus.CONNECTING -> Color(0xFFF59E0B)
+                                VpnTunnelStatus.ERROR -> Color(0xFFEF4444)
+                                VpnTunnelStatus.DISCONNECTED -> Color.Gray
+                            }
                             Surface(
-                                color = if (isVpnEnabled) Color(0xFF00E5FF).copy(alpha = 0.14f) else Color(0xFF1E2634),
+                                color = if (isVpnConnected) Color(0xFF00E5FF).copy(alpha = 0.14f) else Color(0xFF1E2634),
                                 shape = RoundedCornerShape(12.dp),
-                                border = if (!isVpnEnabled) BorderStroke(1.dp, vpnAccent.copy(alpha = 0.45f)) else null,
+                                border = if (!isVpnConnected) BorderStroke(1.dp, vpnAccent.copy(alpha = 0.45f)) else null,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .then(
-                                        if (isVpnEnabled) {
+                                        if (isVpnConnected) {
                                             Modifier.animatedNeonBorder(
                                                 cornerRadius = 12.dp,
                                                 borderWidth = 1.3.dp,
@@ -381,27 +422,27 @@ fun InAppBrowserDialog(
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.Center,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                                 ) {
-                                    if (isVpnEnabled) {
+                                    if (isVpnConnected) {
                                         PulsingNeonDot(color = Color(0xFF00E5FF), size = 7.dp)
                                         Spacer(modifier = Modifier.width(6.dp))
                                     } else {
                                         Icon(
                                             imageVector = Icons.Default.VpnKey,
-                                            contentDescription = "Opera VPN Shield",
+                                            contentDescription = "Android Encrypted VPN",
                                             tint = vpnAccent,
                                             modifier = Modifier.size(14.dp)
                                         )
                                         Spacer(modifier = Modifier.width(6.dp))
                                     }
                                     Text(
-                                        text = if (isVpnEnabled) {
-                                            "Opera VPN Active: ${vpnRegion.flagEmoji} ${vpnRegion.label.substringBefore(" ")} • Encrypted DoH"
-                                        } else {
-                                            "Opera VPN: OFF (Tap to enable shield)"
+                                        text = when {
+                                            isVpnConnected -> "VPN Tunnel Active: ${vpnRegion.flagEmoji} ${vpnRegion.label.substringBefore(" ")} • Encrypted DoH"
+                                            isVpnConnecting -> "Starting Android VPN Tunnel..."
+                                            else -> "VPN: OFF (Tap to enable ISP unblock)"
                                         },
-                                        color = if (isVpnEnabled) vpnAccent else Color.LightGray,
+                                        color = if (isVpnConnected || isVpnConnecting) vpnAccent else Color.LightGray,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.ExtraBold
                                     )
@@ -523,13 +564,15 @@ fun InAppBrowserDialog(
                                             ViewGroup.LayoutParams.MATCH_PARENT,
                                             ViewGroup.LayoutParams.MATCH_PARENT
                                         )
-                                        // Use software layer rendering to prevent sandboxed Chromium GPU rendernode crashes
-                                        setLayerType(View.LAYER_TYPE_SOFTWARE, null)
+                                        // Keep hardware acceleration enabled so HTML5 <video> surfaces (Mega, Bunkr) composite visuals properly.
+                                        setLayerType(View.LAYER_TYPE_NONE, null)
 
                                         settings.apply {
                                             javaScriptEnabled = true
                                             domStorageEnabled = true
                                             databaseEnabled = true
+                                            allowFileAccess = true
+                                            allowContentAccess = true
                                             loadsImagesAutomatically = true
                                             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                                             useWideViewPort = true
@@ -537,7 +580,7 @@ fun InAppBrowserDialog(
                                             builtInZoomControls = true
                                             displayZoomControls = false
                                             setSupportZoom(true)
-                                            mediaPlaybackRequiresUserGesture = true
+                                            mediaPlaybackRequiresUserGesture = false
                                             javaScriptCanOpenWindowsAutomatically = false
                                             setSupportMultipleWindows(false)
                                             cacheMode = WebSettings.LOAD_DEFAULT
@@ -718,6 +761,28 @@ fun InAppBrowserDialog(
                                                     }
                                                 }
                                             }
+
+                                            override fun getDefaultVideoPoster(): Bitmap {
+                                                return Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+                                            }
+
+                                            override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                                                if (view == null) {
+                                                    callback?.onCustomViewHidden()
+                                                    return
+                                                }
+                                                if (customVideoView != null) {
+                                                    runCatching { callback?.onCustomViewHidden() }
+                                                    return
+                                                }
+                                                customVideoView = view
+                                                customVideoCallback = callback
+                                            }
+
+                                            override fun onHideCustomView() {
+                                                customVideoView = null
+                                                customVideoCallback = null
+                                            }
                                         }
 
                                         setDownloadListener(DownloadListener { url, _, _, _, _ ->
@@ -756,6 +821,49 @@ fun InAppBrowserDialog(
                                 }
                             )
                         }
+                    }
+                }
+            }
+
+            // Fullscreen HTML5 <video> surface overlay for Mega / Bunkr players
+            val activeVideoOverlay = customVideoView
+            if (activeVideoOverlay != null) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black)
+                        .testTag("in_app_browser_fullscreen_video")
+                ) {
+                    AndroidView(
+                        factory = {
+                            (activeVideoOverlay.parent as? ViewGroup)?.removeView(activeVideoOverlay)
+                            activeVideoOverlay.apply {
+                                layoutParams = ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+
+                    IconButton(
+                        onClick = {
+                            runCatching { customVideoCallback?.onCustomViewHidden() }
+                            customVideoView = null
+                            customVideoCallback = null
+                        },
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(12.dp)
+                            .testTag("exit_fullscreen_video_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Exit Fullscreen Video",
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
                     }
                 }
             }

@@ -27,6 +27,7 @@ import com.example.justfan.data.model.UserProfile
 import com.example.justfan.ui.theme.GoldAccent
 import com.example.justfan.util.OperaVpnAndChromeBridge
 import com.example.justfan.util.OperaVpnControlDialog
+import com.example.justfan.util.VpnTunnelStatus
 import dev.chrisbanes.haze.HazeInput
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.blur.HazeBlurStyle
@@ -54,7 +55,7 @@ fun TopHeader(
     LaunchedEffect(Unit) {
         OperaVpnAndChromeBridge.init(context)
     }
-    val isVpnEnabled by OperaVpnAndChromeBridge.isVpnEnabled.collectAsState()
+    val tunnelStatus by OperaVpnAndChromeBridge.tunnelStatus.collectAsState()
     val vpnRegion by OperaVpnAndChromeBridge.selectedRegion.collectAsState()
     var showVpnDialog by remember { mutableStateOf(false) }
     val headerGlassStyle = remember {
@@ -117,8 +118,15 @@ fun TopHeader(
                 horizontalArrangement = Arrangement.spacedBy(0.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Built-in Opera-style VPN Shield Pill with live neon glow
-                val vpnColor = if (isVpnEnabled) Color(0xFF00E5FF) else Color.Gray
+                // Built-in Android DoH VPN Shield Pill with live status
+                val isVpnConnected = tunnelStatus == VpnTunnelStatus.CONNECTED
+                val isVpnConnecting = tunnelStatus == VpnTunnelStatus.CONNECTING
+                val vpnColor = when (tunnelStatus) {
+                    VpnTunnelStatus.CONNECTED -> Color(0xFF00E5FF)
+                    VpnTunnelStatus.CONNECTING -> Color(0xFFF59E0B)
+                    VpnTunnelStatus.ERROR -> Color(0xFFEF4444)
+                    VpnTunnelStatus.DISCONNECTED -> Color.Gray
+                }
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
@@ -126,12 +134,12 @@ fun TopHeader(
                         .padding(end = 2.dp)
                 ) {
                     Surface(
-                        color = if (isVpnEnabled) Color(0xFF00E5FF).copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant,
+                        color = if (isVpnConnected) Color(0xFF00E5FF).copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant,
                         shape = RoundedCornerShape(14.dp),
-                        border = if (!isVpnEnabled) BorderStroke(1.dp, vpnColor.copy(alpha = 0.45f)) else null,
+                        border = if (!isVpnConnected) BorderStroke(1.dp, vpnColor.copy(alpha = 0.45f)) else null,
                         modifier = Modifier
                             .then(
-                                if (isVpnEnabled) {
+                                if (isVpnConnected) {
                                     Modifier.animatedNeonBorder(
                                         cornerRadius = 14.dp,
                                         borderWidth = 1.3.dp,
@@ -149,7 +157,7 @@ fun TopHeader(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
                         ) {
-                            if (isVpnEnabled) {
+                            if (isVpnConnected) {
                                 PulsingNeonDot(color = Color(0xFF00E5FF), size = 6.dp)
                                 Spacer(modifier = Modifier.width(3.dp))
                             } else {
@@ -162,8 +170,12 @@ fun TopHeader(
                                 Spacer(modifier = Modifier.width(4.dp))
                             }
                             Text(
-                                text = if (isVpnEnabled) "VPN ${vpnRegion.flagEmoji}" else "VPN OFF",
-                                color = if (isVpnEnabled) vpnColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                text = when {
+                                    isVpnConnected -> "VPN ${vpnRegion.flagEmoji}"
+                                    isVpnConnecting -> "VPN …"
+                                    else -> "VPN OFF"
+                                },
+                                color = if (isVpnConnected || isVpnConnecting) vpnColor else MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.ExtraBold
                             )

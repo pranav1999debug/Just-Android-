@@ -364,7 +364,8 @@ fun AdminScreen(
                         notificationFeedback = "Deleted post from database! ✓"
                         onRefresh()
                     }
-                }
+                },
+                onOpenPost = onOpenPost
             )
             4 -> LazyColumn(
                 modifier = Modifier.fillMaxSize(),
@@ -1614,7 +1615,8 @@ fun AdminUploadPostTab(
     posts: List<PostEntity> = emptyList(),
     onCreatePost: (PostEntity, (Boolean, String?) -> Unit) -> Unit,
     onUpdatePost: (PostEntity, (Boolean) -> Unit) -> Unit = { _, _ -> },
-    onDeletePost: (String, (Boolean) -> Unit) -> Unit = { _, _ -> }
+    onDeletePost: (String, (Boolean) -> Unit) -> Unit = { _, _ -> },
+    onOpenPost: (PostEntity) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()

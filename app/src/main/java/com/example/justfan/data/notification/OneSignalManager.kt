@@ -465,28 +465,12 @@ object OneSignalManager {
             body = message,
             targetPostId = post.id
         )
-        val postDeepLink = "https://onlyforjustfans.netlify.app/post/${post.id}"
         showLocalSystemNotification(
             context = context ?: appContext,
             title = title,
             message = message,
             targetPostId = post.id,
             targetScreen = "post_detail"
-        )
-        sendNotification(
-            title = title,
-            message = message,
-            data = mapOf(
-                "type" to "post_created",
-                "trigger" to "new_post",
-                "target_screen" to "post_detail",
-                "post_id" to post.id,
-                "post_url" to postDeepLink,
-                "title" to post.title
-            ),
-            bigPictureUrl = post.imageUrl,
-            webUrl = postDeepLink,
-            context = context
         )
     }
 
@@ -497,8 +481,6 @@ object OneSignalManager {
     fun triggerPostEditedNotification(post: PostEntity, context: Context? = null) {
         val title = "✨ Updated Gallery: ${post.title}"
         val message = "${post.title} was just updated with fresh content — Tap to open!"
-        val postDeepLink = "https://onlyforjustfans.netlify.app/post/${post.id}"
-
         addTriggers(
             mapOf(
                 "event_type" to "post_edited",
@@ -518,21 +500,6 @@ object OneSignalManager {
             message = message,
             targetPostId = post.id,
             targetScreen = "post_detail"
-        )
-        sendNotification(
-            title = title,
-            message = message,
-            data = mapOf(
-                "type" to "post_edited",
-                "trigger" to "post_edited",
-                "target_screen" to "post_detail",
-                "post_id" to post.id,
-                "post_url" to postDeepLink,
-                "title" to post.title
-            ),
-            bigPictureUrl = post.imageUrl,
-            webUrl = postDeepLink,
-            context = context
         )
     }
 
@@ -961,9 +928,9 @@ object OneSignalManager {
         if (candidateKeys.isEmpty()) {
             Log.i(
                 TAG,
-                "OneSignal trigger & local notification dispatched for \"$title\" (add OneSignal REST key in Admin API Pool for cross-device broadcast)."
+                "OneSignal local notification only for \"$title\": no REST API key is configured for cross-device delivery."
             )
-            return@withContext Result.success(true)
+            return@withContext Result.failure(Exception("OneSignal REST API key is not configured"))
         }
 
         fun postOneSignalNotification(keyToUse: String, segments: List<String>): Pair<Int, String> {
@@ -995,6 +962,11 @@ object OneSignalManager {
                 put("isIos", true)
                 put("headings", JSONObject().apply { put("en", title) })
                 put("contents", JSONObject().apply { put("en", message) })
+                // High priority and a bounded TTL prevent Android/FCM from treating these
+                // as ordinary background work and delaying them until the app is opened.
+                put("priority", 10)
+                put("ttl", 259200)
+                put("android_channel_id", CHANNEL_ID)
                 if (!webUrl.isNullOrBlank()) {
                     put("web_url", webUrl)
                 }

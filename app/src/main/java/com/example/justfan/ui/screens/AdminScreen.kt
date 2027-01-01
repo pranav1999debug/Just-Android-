@@ -153,6 +153,7 @@ fun AdminScreen(
     onCreatePost: (PostEntity, (Boolean, String?) -> Unit) -> Unit,
     onUpdatePost: (PostEntity, (Boolean) -> Unit) -> Unit = { _, _ -> },
     onDeletePost: (String, (Boolean) -> Unit) -> Unit = { _, _ -> },
+    onOpenPost: (PostEntity) -> Unit = {},
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -2338,7 +2339,9 @@ fun AdminUploadPostTab(
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenPost(postItem) }
                 ) {
                     Row(
                         modifier = Modifier

@@ -145,7 +145,8 @@ object MediaUploadClient {
 
             val payload = JSONObject().apply {
                 put("title", cleanTitle)
-                put("style", "short_spicy_professional")
+                put("style", "spicy-caption-generator")
+                put("requirements", "Use only supplied title facts; do not invent identity, platform, nationality, counts, character, body traits, or acts. Return a specific concise description and 6-12 hashtags, with name/handle variants first and comma-space formatting.")
                 put("variation", if (variationHint >= 0) variationHint else System.currentTimeMillis() % 1000)
             }
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { it.write(payload.toString()) }
@@ -163,11 +164,18 @@ object MediaUploadClient {
                         val t = tagsArr.optString(i, "").trim()
                         if (t.isNotEmpty()) tagsList.add(if (t.startsWith("#")) t else "#$t")
                     }
+                } else {
+                    json.optString("hashtags", "").split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach {
+                        tagsList.add(if (it.startsWith("#")) it else "#$it")
+                    }
                 }
                 // Only use edge function response if it isn't a generic fallback
                 if (desc.isNotBlank() && !desc.startsWith("Check out ", ignoreCase = true) && !desc.startsWith("Explore exclusive", ignoreCase = true)) {
                     Log.i(TAG, "Groq generated spicy caption for \"$cleanTitle\"")
-                    return@withContext Result.success(GeneratedCaption(description = desc, hashtags = tagsList))
+                    val normalizedTags = tagsList.distinctBy { it.lowercase() }.take(12)
+                    if (normalizedTags.size >= 6) {
+                        return@withContext Result.success(GeneratedCaption(description = desc, hashtags = normalizedTags))
+                    }
                 }
             } else {
                 conn.disconnect()

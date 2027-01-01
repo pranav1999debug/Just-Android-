@@ -36,19 +36,16 @@ serve(async (req) => {
     ];
     const chosenAngle = angles[Math.abs(Number(variation || Date.now())) % angles.length];
 
-    const prompt = `You are an elite, high-converting creative copywriter for an exclusive glamour creator platform.
-Given the post title: "${title.trim()}"
-Creative Angle: ${chosenAngle}
+    const prompt = `You generate ready-to-post spicy creator/cosplay copy using the spicy-caption-generator rules.
+Source title and only reliable metadata: "${title.trim()}"
+Creative angle: ${chosenAngle}
 
-Write:
-1. A SHORT, SPICY, teasing, and magnetic description (1 to 2 punchy sentences, max 32 words) written like a professional human writer. Never use boring clichés like "Explore exclusive" or "Dive into".
-2. 5 to 7 trending, relevant hashtags tailored to "${title.trim()}".
+Extract only a name, handle, platform, character, theme, body descriptor, or explicit act that is actually present in the source title.
+Never invent a creator identity, handle, nationality, biography, subscriber count, set size, platform, character, body trait, or act. If a detail is absent, do not imply it.
+Write a concise, specific, teasing description in at most 2 sentences. Return 6 to 12 hashtags as a single comma-separated string with comma + space. Put name/handle variants first, then only supported theme/character/act tags, followed by generic niche tags such as #CreatorContent or #SpicyContent.
 
-You must respond with ONLY valid JSON with this exact structure:
-{
-  "description": "Short, spicy professional copywriter description here",
-  "hashtags": ["#Tag1", "#Tag2", "#Tag3", "#Tag4", "#Tag5"]
-}`;
+Return ONLY valid JSON:
+{"description":"specific caption with no invented facts","hashtags":"#Name, #Theme, #CreatorContent, #SpicyContent"}`;
 
     const groqRes = await fetch("https://api.groq.com/openai/v1/chat/completions", {
       method: "POST",
@@ -84,7 +81,7 @@ You must respond with ONLY valid JSON with this exact structure:
     const groqData = await groqRes.json();
     const rawContent = groqData.choices?.[0]?.message?.content ?? "{}";
 
-    let parsed: { description?: string; hashtags?: string[] } = {};
+    let parsed: { description?: string; hashtags?: string[] | string } = {};
     try {
       parsed = JSON.parse(rawContent);
     } catch (_) {
@@ -97,9 +94,19 @@ You must respond with ONLY valid JSON with this exact structure:
     }
 
     const description = parsed.description || "";
-    const hashtags = Array.isArray(parsed.hashtags)
-      ? parsed.hashtags.map((h) => (h.startsWith("#") ? h : `#${h}`))
-      : ["#Exclusive", "#SpicyDrop", "#AfterHours"];
+    const rawHashtags = Array.isArray(parsed.hashtags)
+      ? parsed.hashtags.flatMap((h) => String(h).split(","))
+      : typeof parsed.hashtags === "string" ? parsed.hashtags.split(",") : [];
+    const hashtags = rawHashtags
+      .map((h) => h.trim())
+      .filter(Boolean)
+      .map((h) => (h.startsWith("#") ? h : `#${h.replace(/^#+/, "")}`))
+      .filter((h, i, all) => all.findIndex((x) => x.toLowerCase() === h.toLowerCase()) === i)
+      .slice(0, 12);
+    for (const generic of ["#CreatorContent", "#SpicyContent", "#AfterHours", "#ExclusiveSet", "#Tease", "#NSFWCreator"]) {
+      if (hashtags.length >= 6) break;
+      if (!hashtags.some((h) => h.toLowerCase() === generic.toLowerCase())) hashtags.push(generic);
+    }
 
     return new Response(
       JSON.stringify({

@@ -59,10 +59,12 @@ object GeminiAiHelper {
                     doOutput = true
                 }
                 val prompt = """
-                    You are an elite creative copywriter for an exclusive creator platform.
-                    Post Title: "$cleanTitle"
+                    You are the spicy-caption-generator for creator/cosplay content.
+                    Source title: "$cleanTitle"
                     Angle: $angle
-                    Return ONLY valid JSON: {"description": "1-2 short spicy sentences (max 30 words)", "hashtags": ["#Tag1", "#Tag2", "#Tag3", "#Tag4", "#Tag5"]}
+                    Extract only facts explicitly present in the title. Never invent identity, handle, nationality, platform, character, body traits, counts, set details, or acts.
+                    Write a specific teasing description in at most 2 sentences. Return 6-12 hashtags, with name/handle variants first, then supported theme/character/act tags and generic #CreatorContent/#SpicyContent tags. Do not claim absent facts.
+                    Return ONLY valid JSON: {"description": "specific caption", "hashtags": "#Name, #Theme, #CreatorContent, #SpicyContent"}
                 """.trimIndent()
                 val reqBody = JSONObject().apply {
                     put("model", "llama-3.3-70b-versatile")
@@ -97,10 +99,11 @@ object GeminiAiHelper {
                         }
                         if (desc.isNotBlank()) {
                             ApiKeyPoolManager.recordSuccess(ApiServiceType.GROQ_AI, groqKey)
+                            val normalizedTags = tagsList.distinctBy { it.lowercase() }.take(12)
                             return@withContext Result.success(
                                 GeneratedContentDetails(
                                     description = desc,
-                                    hashtags = if (tagsList.isNotEmpty()) tagsList else buildSmartHashtags(cleanTitle, step)
+                                    hashtags = if (normalizedTags.size >= 6) normalizedTags else buildSmartHashtags(cleanTitle, step)
                                 )
                             )
                         }
@@ -137,21 +140,19 @@ object GeminiAiHelper {
                     }
 
                     val prompt = """
-                        You are an elite, high-converting creative copywriter for an exclusive glamour and creator platform.
-                        Post Title: "$cleanTitle"
+                        You are the spicy-caption-generator for adult creator and cosplay content.
+                        Source title: "$cleanTitle"
                         Creative Angle (Variation #$step): $angle
 
                         Write:
-                        1. A SHORT, SPICY, magnetic description (1 to 2 punchy sentences, max 32 words).
-                           - Must sound like a professional human writer — teasing, alluring, confident, and vivid.
-                           - NEVER use generic AI clichés like "Explore exclusive high-resolution previews", "Curated with ultra high definition", "Dive into", or "Unleash".
-                           - Make it specific to the vibe and subject of "$cleanTitle".
-                        2. 5 to 7 trending, high-converting hashtags (include specific tags derived from "$cleanTitle" plus spicy/glamour tags).
+                        1. A specific, teasing description in at most 2 sentences. Use only details present in "$cleanTitle"; never invent identity, nationality, platform, character, body traits, counts, set details, or acts.
+                           - Avoid generic AI clichés such as "Explore exclusive", "Dive into", or "Unleash".
+                        2. 6 to 12 hashtags. Put name/handle variants first, then supported theme/character/act tags, then generic niche tags. Format hashtags as one comma-separated string with comma + space.
 
                         Respond ONLY with valid JSON in this exact format:
                         {
                           "description": "Your short, spicy 1-2 sentence copy here",
-                          "hashtags": ["#Tag1", "#Tag2", "#Tag3", "#Tag4", "#Tag5"]
+                          "hashtags": "#Name, #Theme, #CreatorContent, #SpicyContent"
                         }
                     """.trimIndent()
 
@@ -204,11 +205,14 @@ object GeminiAiHelper {
                                     .trim()
                                 val parsed = JSONObject(cleanJson)
                                 val desc = parsed.optString("description", "").trim()
-                                val tagsArray = parsed.optJSONArray("hashtags") ?: JSONArray()
+                                val tagsArray = parsed.optJSONArray("hashtags")
                                 val tagsList = mutableListOf<String>()
-                                for (i in 0 until tagsArray.length()) {
-                                    val t = tagsArray.optString(i, "").trim()
-                                    if (t.isNotEmpty()) {
+                                if (tagsArray != null) for (i in 0 until tagsArray.length()) {
+                                    tagsArray.optString(i, "").split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach { t ->
+                                        tagsList.add(if (t.startsWith("#")) t else "#$t")
+                                    }
+                                } else {
+                                    parsed.optString("hashtags", "").split(",").map { it.trim() }.filter { it.isNotEmpty() }.forEach { t ->
                                         tagsList.add(if (t.startsWith("#")) t else "#$t")
                                     }
                                 }
@@ -218,7 +222,7 @@ object GeminiAiHelper {
                                     return@withContext Result.success(
                                         GeneratedContentDetails(
                                             description = desc,
-                                            hashtags = if (tagsList.isNotEmpty()) tagsList else buildSmartHashtags(cleanTitle, step)
+                                            hashtags = if (tagsList.distinctBy { it.lowercase() }.size >= 6) tagsList.distinctBy { it.lowercase() }.take(12) else buildSmartHashtags(cleanTitle, step)
                                         )
                                     )
                                 }
@@ -292,10 +296,10 @@ object GeminiAiHelper {
         }
 
         val spicyPools = listOf(
-            listOf("#AfterHours", "#SpicyDrop", "#UncutGlamour", "#ExclusiveSet", "#TooHot"),
-            listOf("#LateNightVibes", "#VIPOnly", "#SultryAesthetic", "#CreatorExclusive", "#Obsessed"),
-            listOf("#BehindClosedDoors", "#GlamourShot", "#SirenEnergy", "#PrivateGallery", "#TrendingNow"),
-            listOf("#UnfilteredHeat", "#MuseVibes", "#Breathtaking", "#FanFavorite", "#UltraHD")
+            listOf("#CreatorContent", "#SpicyContent", "#AfterHours", "#ExclusiveSet", "#Tease"),
+            listOf("#CreatorContent", "#SpicyContent", "#LateNightVibes", "#PrivateGallery", "#Tease"),
+            listOf("#CreatorContent", "#SpicyContent", "#BehindClosedDoors", "#GlamourShot", "#SirenEnergy"),
+            listOf("#CreatorContent", "#SpicyContent", "#UnfilteredHeat", "#MuseVibes", "#AfterDark")
         )
         val pool = spicyPools[Math.floorMod(step, spicyPools.size)]
         for (tag in pool) {

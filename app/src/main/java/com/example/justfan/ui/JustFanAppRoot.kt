@@ -817,6 +817,10 @@ fun JustFanAppRoot(viewModel: MainViewModel) {
                                     onDeletePost = { postId, onResult ->
                                         viewModel.deletePost(postId, onResult)
                                     },
+                                    onOpenPost = { post ->
+                                        viewModel.recordPostClick(post.id)
+                                        navigateTo(AppScreen.PostDetail(post))
+                                    },
                                     onRefresh = { viewModel.refreshAll() }
                                 )
                             } else {
